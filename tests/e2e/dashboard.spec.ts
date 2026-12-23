@@ -70,6 +70,14 @@ test.describe('Dashboard', () => {
     await expect(grid.getByText(ANCHOR.rainYesterday).first()).toBeVisible();
   });
 
+  test('rain ledger shows console month and storm totals', async ({ page }) => {
+    const rain = page.locator('[data-tile-id="rain"]').first();
+    await expect(rain.getByText('Month')).toBeVisible();
+    await expect(rain.getByText(ANCHOR.rainMonth)).toBeVisible();
+    await expect(rain.getByText('Storm')).toBeVisible();
+    await expect(rain.getByText(ANCHOR.rainStorm)).toBeVisible();
+  });
+
   // Skipped: hero-tile chips render "High 81.0° · 3:48 PM" (full word
   // + decimal + timestamp) rather than the short "H 81°" from the old
   // whisker labels.  Reinstate with the new chip selector.

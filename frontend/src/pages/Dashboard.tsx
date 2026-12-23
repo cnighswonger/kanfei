@@ -530,6 +530,8 @@ function toDashboardData(s: AdapterSources): DashboardData {
       todayIn: cc?.rain?.daily?.value ?? null,
       yesterdayIn: cc?.rain?.yesterday?.value ?? null,
       yearIn: cc?.rain?.yearly?.value ?? null,
+      monthIn: cc?.rain?.monthly?.value ?? null,
+      stormIn: cc?.rain?.storm?.value ?? null,
       yearSource: cc?.rain?.yearly?.source,
       hourlyIn: s.hourlyRain,
     },

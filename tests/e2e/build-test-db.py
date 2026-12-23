@@ -56,6 +56,8 @@ ANCHOR = {
     "pressure_trend": "rising",
     "solar_radiation": None,
     "uv_index": None,
+    # Console-side totals, served from extra_json → 2.67 in / 0.39 in
+    "extra_json": '{"month_rain_mm": 67.82, "storm_rain_mm": 9.91}',
 }
 
 # Row indices (1-based) for daily extremes — keep close to anchor (row 120)
@@ -419,7 +421,7 @@ def create_db(db_path: str) -> None:
         "rain_total", "rain_rate", "rain_yearly",
         "solar_radiation", "uv_index",
         "heat_index", "dew_point", "wind_chill", "feels_like", "theta_e",
-        "pressure_trend",
+        "pressure_trend", "extra_json",
     ]
     placeholders = ", ".join(["?"] * len(columns))
     sql = f"INSERT INTO sensor_readings ({', '.join(columns)}) VALUES ({placeholders})"
