@@ -225,6 +225,20 @@ class TestIdentity:
         body = mock.post.call_args_list[1].kwargs["json"]
         assert body["station_timezone"] == "America/New_York"
 
+    def test_identity_re_sent_when_only_timezone_changes(self, clean_station_config):
+        _enable_relay()
+        _set("station_timezone", "America/New_York")
+        sender = PublicRelaySender()
+        mock = _install_mock_client(sender)
+        _run(sender.maybe_upload(_snapshot(), _FakeDriver()))
+        _set("station_timezone", "America/Chicago")
+        sender._last_upload = 0.0
+        _run(sender.maybe_upload(_snapshot(), _FakeDriver()))
+        identity = [c for c in mock.post.call_args_list if c.args[0].endswith("/api/ingest/config")]
+        assert [c.kwargs["json"]["station_timezone"] for c in identity] == [
+            "America/New_York", "America/Chicago",
+        ]
+
     def test_identity_skipped_when_unchanged(self, clean_station_config):
         _enable_relay()
         sender = PublicRelaySender()

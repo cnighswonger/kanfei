@@ -243,6 +243,9 @@ class LoggerDaemon:
         self.poller_task: Optional[asyncio.Task] = None
         self._midnight_task: Optional[asyncio.Task] = None
         self._warned_tz_fallback = False
+        # Set when a relay adopts a new upstream timezone, so the midnight
+        # loop drops a deadline computed in the old zone.
+        self._tz_changed = asyncio.Event()
         # Poll-stall watchdog (sub-issue #475 of umbrella #472).
         # Started alongside the daemon's stop_event wait; cancelled in
         # shutdown().  Its liveness signal is ``poll_stall_seconds``
@@ -1382,6 +1385,7 @@ class LoggerDaemon:
     async def _midnight_rain_reset_loop(self) -> None:
         """At station-local midnight, save daily rain as yesterday and clear."""
         while True:
+            self._tz_changed.clear()
             tz = self._get_station_timezone()
             now = datetime.now(tz)
             next_midnight = (now + timedelta(days=1)).replace(
@@ -1394,7 +1398,10 @@ class LoggerDaemon:
             )
 
             try:
-                await asyncio.sleep(wait_seconds)
+                await asyncio.wait_for(self._tz_changed.wait(), timeout=wait_seconds)
+                continue  # zone changed: recompute the deadline, no reset
+            except asyncio.TimeoutError:
+                pass
             except asyncio.CancelledError:
                 break
 
@@ -2742,8 +2749,8 @@ class LoggerDaemon:
 
         The relay runs its own midnight rain reset and day-keyed queries;
         they must roll at the source's midnight, not the droplet's host
-        clock.  The midnight loop re-reads the timezone each cycle, so a
-        change takes effect from the next scheduled reset.
+        clock.  A change wakes the midnight loop to reschedule in the new
+        zone; it does not run the reset pending in the old one.
         """
         if not isinstance(tz_name, str) or not tz_name:
             return
@@ -2770,6 +2777,7 @@ class LoggerDaemon:
             logger.info("Adopted upstream station_timezone %s", tz_name)
         finally:
             db.close()
+        self._tz_changed.set()
 
 
 # --------------- Entry point ---------------
