@@ -114,6 +114,10 @@ export function applyThemeToDOM(theme: Theme) {
   root.style.setProperty('--surface-scrim', theme.surface.scrim ?? 'transparent');
   root.style.setProperty('--tile-bg', theme.surface.tileBg ?? 'transparent');
   root.style.setProperty('--tile-backdrop', theme.surface.tileBackdrop ?? 'none');
+  // Unitless, so each tile scales them by its own --k.
+  const [padY, padX] = theme.surface.tilePadding ?? [0, 0];
+  root.style.setProperty('--tile-pad-y', String(padY));
+  root.style.setProperty('--tile-pad-x', String(padX));
 
   // Chart tokens.  Series colours as one var each so Highcharts
   // callers can pick them by role rather than by index.
