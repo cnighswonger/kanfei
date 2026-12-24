@@ -25,7 +25,6 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useIsTablet } from '../hooks/useIsTablet';
 import { COMPASS_NAME } from './tiles';
 import { PersonaFooter } from './PersonaFooter';
-import { useFitToHeight } from './useFitToHeight';
 import { FullReadoutDivider } from './FullReadoutDivider';
 import WindRoseDial from '../components/charts/WindRoseDial';
 
@@ -36,7 +35,6 @@ export const AgricultureDashboard: React.FC<{ d: DashboardData; themeLabel: stri
   // v54 phase 3a: gate the top-half plate at phone width (§6).
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
-  const { ref: contentRef, fit } = useFitToHeight();
 
   // v54 phase 3c: the phone composition is not a re-scaled desktop.
   // "Can I spray?" is the question you ask holding the phone in the
@@ -70,7 +68,7 @@ export const AgricultureDashboard: React.FC<{ d: DashboardData; themeLabel: stri
   >
     <div
       style={{
-        ...scaleVar(928, fit),
+        ...scaleVar(928),
         // Bottom + side paddings in ``st()`` so the footer's
         // left, right and bottom edges match across personas.
         padding: `${s(22)} ${st(30)} ${st(20)}`,
@@ -118,8 +116,6 @@ export const AgricultureDashboard: React.FC<{ d: DashboardData; themeLabel: stri
 
       {/* Content region — see EverydayDashboard for the rationale. */}
       <div
-        ref={contentRef}
-        data-fit-region
         style={{
           flex: 1,
           minHeight: 0,
