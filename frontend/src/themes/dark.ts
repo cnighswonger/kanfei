@@ -81,6 +81,7 @@ const dark: Theme = {
     // detail underneath.
     tileBg: 'rgba(23,27,40,0.82)',
     tileBackdrop: 'blur(3px)',
+    tilePadding: [6, 14],
   },
   chart: {
     series: {

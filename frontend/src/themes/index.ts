@@ -173,6 +173,10 @@ export interface Theme {
      */
     tileBg?: string;
     tileBackdrop?: string;
+    /** Inner padding for filled tiles, [vertical, horizontal] in layout
+     *  units (× --k).  A theme that fills tiles needs it, or content
+     *  sits on the card edge; transparent-tile themes leave it unset. */
+    tilePadding?: [number, number];
     /** Engraving plate for the shell, when ``ownsBackground`` is true. */
     plate?: {
       src: string;

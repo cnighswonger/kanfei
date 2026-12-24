@@ -442,7 +442,7 @@ export const Tile: React.FC<{
       flexDirection: 'column',
       gap: s(8),
       minWidth: 0,
-      padding: 'var(--tile-padding, 0)',
+      padding: 'calc(var(--tile-pad-y, 0) * var(--k, 1px)) calc(var(--tile-pad-x, 0) * var(--k, 1px))',
       background: 'var(--tile-bg, transparent)',
       border: 'var(--tile-border, none)',
       borderRadius: v.radiusCard,
