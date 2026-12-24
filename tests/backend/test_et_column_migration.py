@@ -18,9 +18,12 @@ import json
 import pytest
 from sqlalchemy import text
 
-from app.models.database import Base, SessionLocal, engine, init_database
+from app.models.database import (
+    ET_BACKFILL_DONE_KEY, Base, SessionLocal, _backfill_et_from_extras, engine, init_database,
+)
 from app.models.sensor_meta import SENSOR_COLUMNS, SENSOR_UNITS, convert
 from app.models.sensor_reading import SensorReadingModel
+from app.models.station_config import StationConfigModel
 from app.services.poller import Poller
 
 
@@ -92,27 +95,8 @@ class TestBackfillFromExtraJson:
             db.close()
 
     def _run_backfill_sql(self) -> None:
-        """The exact SQL the init-time migration runs, called directly so
-        the test doesn't have to invoke the full ``init_database()``.
-
-        Kept in sync with ``backend/app/models/database.py`` — if the
-        migration query there changes, this must change too.  The
-        `test_backfill_matches_poller_rounding` case pins the shape.
-        """
         with engine.connect() as conn:
-            for column, extra_key in (
-                ("et_daily", "et_daily_mm"),
-                ("et_monthly", "et_monthly_mm"),
-                ("et_yearly", "et_yearly_mm"),
-            ):
-                conn.execute(text(
-                    f"UPDATE sensor_readings "
-                    f"SET {column} = CAST(round(json_extract(extra_json, '$.{extra_key}') * 10) AS INTEGER) "
-                    f"WHERE {column} IS NULL "
-                    f"  AND extra_json IS NOT NULL "
-                    f"  AND json_valid(extra_json) "
-                    f"  AND json_extract(extra_json, '$.{extra_key}') IS NOT NULL"
-                ))
+            _backfill_et_from_extras(conn)
             conn.commit()
 
     def test_all_three_backfilled(self):
@@ -283,3 +267,60 @@ class TestPollerNoLongerWritesEtToExtras:
     def test_extra_json_helper_none_when_no_extras_no_et(self):
         snap = SimpleNamespace(extra={}, et_daily=None, et_monthly=None, et_yearly=None)
         assert Poller._build_extra_json(snap) is None
+
+
+class TestBackfillRunsOnce:
+    """``init_database`` runs the backfill on the first boot only (#563):
+    after that, the scan matches nothing and cost ~19 s per boot."""
+
+    def setup_method(self):
+        tables = [SensorReadingModel.__table__, StationConfigModel.__table__]
+        Base.metadata.drop_all(bind=engine, tables=tables)
+        Base.metadata.create_all(bind=engine, tables=tables)
+
+    def teardown_method(self):
+        db = SessionLocal()
+        try:
+            db.query(SensorReadingModel).delete()
+            db.query(StationConfigModel).delete()
+            db.commit()
+        finally:
+            db.close()
+
+    def _seed(self, mm: float) -> None:
+        db = SessionLocal()
+        try:
+            db.add(SensorReadingModel(
+                timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
+                station_type=16,
+                extra_json=json.dumps({"et_daily_mm": mm}),
+            ))
+            db.commit()
+        finally:
+            db.close()
+
+    def _et_daily_values(self) -> list:
+        db = SessionLocal()
+        try:
+            return [r.et_daily for r in db.query(SensorReadingModel).order_by(SensorReadingModel.id)]
+        finally:
+            db.close()
+
+    def _flag(self):
+        db = SessionLocal()
+        try:
+            return db.query(StationConfigModel).filter_by(key=ET_BACKFILL_DONE_KEY).first()
+        finally:
+            db.close()
+
+    def test_first_boot_backfills_and_records_completion(self):
+        self._seed(3.5)
+        init_database()
+        assert self._et_daily_values() == [35]
+        assert self._flag() is not None
+
+    def test_later_boots_skip_the_scan(self):
+        init_database()
+        self._seed(4.2)  # a pre-migration-shaped row arriving after the flag
+        init_database()
+        assert self._et_daily_values() == [None]
