@@ -10,6 +10,7 @@
  *  - Heights come from the parent layout (TILE-CONTRACT.md), never from content.
  */
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Tile, TileHeading, SectionLabel, Row, Rule, v, type, tnum, fmt, fmtInt, fmtTime, fmtHour, s, fs, decimate } from './primitives';
 import type { DashboardData } from './types';
 import { pathFor, ledgerGrid } from '../utils/gauges';
@@ -433,39 +434,148 @@ export const COMPASS_NAME: Record<string, string> = {
 
 /* ────────────────────────────────────────────────────────────────── 6. rain */
 
-export const RainTile: React.FC<{ d: DashboardData; title?: string; style?: React.CSSProperties }> = ({ d, title = 'Rain', style }) => (
-  <Tile id="rain" style={style}>
-    <TileHeading>{title}</TileHeading>
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: s(8) }}>
-      <span style={{ ...type('mono', fs(30)), ...tnum, color: v.sky, lineHeight: 1 }}>
-        {fmt(d.rain.rateInPerHr, 2)}
-      </span>
-      <SectionLabel>in/hr</SectionLabel>
-      <SectionLabel style={{ marginLeft: 'auto' }}>
-        {(d.rain.rateInPerHr ?? 0) > 0 ? 'Raining' : 'Not raining'}
-      </SectionLabel>
-    </div>
-    <div style={{ marginTop: 'auto' }}>
-      <Row label="Today" value={fmt(d.rain.todayIn, 2, ' in')} />
-      <Row label="Yesterday" value={fmt(d.rain.yesterdayIn, 2, ' in')} />
-      {d.rain.stormIn != null && <Row label="Storm" value={fmt(d.rain.stormIn, 2, ' in')} />}
-      {d.rain.monthIn != null && <Row label="Month" value={fmt(d.rain.monthIn, 2, ' in')} />}
-      {/* Year figure carries provenance when it's an archive-derived
-          recomputation — Design v41.  The banner in Settings explains
-          the situation once; the inline label explains the number
-          every time someone reads it, which is where ``0.21 in`` was
-          suspicious for three rounds. */}
-      <Row
-        label="Year"
-        value={
-          fmt(d.rain.yearIn, 2, ' in') +
-          (d.rain.yearSource === 'archive' ? ' (archive)' : '')
-        }
-        last
-      />
-    </div>
-  </Tile>
-);
+/* Year figure carries provenance when it's an archive-derived
+   recomputation — Design v41.  The banner in Settings explains the
+   situation once; the inline label explains the number every time
+   someone reads it, which is where ``0.21 in`` was suspicious for
+   three rounds. */
+const rainYearValue = (d: DashboardData): string =>
+  fmt(d.rain.yearIn, 2, ' in') + (d.rain.yearSource === 'archive' ? ' (archive)' : '');
+
+/* A wall display left with the detail open would hide the tile beneath
+   it indefinitely; nobody is there to dismiss it. */
+const RAIN_DETAIL_AUTO_CLOSE_MS = 30_000;
+
+/**
+ * The tile shows a fixed three rows so its height never depends on which
+ * totals the station reports — the dashboards are fixed-size and do not
+ * scroll.  Everything else lives in the "All totals" detail.
+ */
+export const RainTile: React.FC<{ d: DashboardData; title?: string; style?: React.CSSProperties }> = ({ d, title = 'Rain', style }) => {
+  const [anchor, setAnchor] = React.useState<{ tile: Element; rect: DOMRect; scale: React.CSSProperties } | null>(null);
+  const tileRef = React.useRef<HTMLDivElement>(null);
+  const detailRef = React.useRef<HTMLDivElement>(null);
+  const detailId = React.useId();
+  const open = anchor != null;
+
+  React.useEffect(() => {
+    if (!open) return;
+    const close = () => setAnchor(null);
+    // The tablet and phone shells scroll internally; follow the tile.
+    const follow = () => setAnchor(a => a && { ...a, rect: a.tile.getBoundingClientRect() });
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!detailRef.current?.contains(t) && !tileRef.current?.contains(t)) close();
+    };
+    const timer = setTimeout(close, RAIN_DETAIL_AUTO_CLOSE_MS);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', follow, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', follow, true);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    const tile = tileRef.current?.closest('[data-tile-id]');
+    if (anchor || !tile) { setAnchor(null); return; }
+    // The detail is portalled to <body> (a themed tile's backdrop-filter
+    // would otherwise become the containing block for position: fixed),
+    // so it carries the persona's scale units over by value.
+    const cs = getComputedStyle(tile);
+    setAnchor({
+      tile,
+      rect: tile.getBoundingClientRect(),
+      scale: {
+        ['--k' as string]: cs.getPropertyValue('--k'),
+        ['--kt' as string]: cs.getPropertyValue('--kt'),
+      },
+    });
+  };
+
+  return (
+    <Tile id="rain" style={style}>
+      <div ref={tileRef} style={{ display: 'contents' }}>
+        <TileHeading style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: s(8) }}>
+          <span>{title}</span>
+          <button
+            type="button"
+            onClick={toggle}
+            aria-expanded={open}
+            aria-controls={detailId}
+            style={{
+              ...type('sectionLabel'),
+              color: v.accent,
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+            }}
+          >
+            All totals {open ? '▴' : '▾'}
+          </button>
+        </TileHeading>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: s(8) }}>
+          <span style={{ ...type('mono', fs(30)), ...tnum, color: v.sky, lineHeight: 1 }}>
+            {fmt(d.rain.rateInPerHr, 2)}
+          </span>
+          <SectionLabel>in/hr</SectionLabel>
+          <SectionLabel style={{ marginLeft: 'auto' }}>
+            {(d.rain.rateInPerHr ?? 0) > 0 ? 'Raining' : 'Not raining'}
+          </SectionLabel>
+        </div>
+        <div style={{ marginTop: 'auto' }}>
+          <Row label="Today" value={fmt(d.rain.todayIn, 2, ' in')} />
+          <Row label="Yesterday" value={fmt(d.rain.yesterdayIn, 2, ' in')} />
+          <Row label="Year" value={rainYearValue(d)} last />
+        </div>
+      </div>
+      {anchor && createPortal(
+        <div
+          ref={detailRef}
+          id={detailId}
+          role="dialog"
+          aria-label={`${title}: all totals`}
+          data-rain-detail
+          style={{
+            // Bottom-anchored to the tile and growing upward: the tile
+            // sits low on every layout.
+            ...anchor.scale,
+            position: 'fixed',
+            left: anchor.rect.left,
+            width: anchor.rect.width,
+            bottom: window.innerHeight - anchor.rect.bottom,
+            zIndex: 20,
+            boxSizing: 'border-box',
+            padding: s(14),
+            background: v.bg,
+            border: `${v.ruleWidth} solid ${v.rule}`,
+            borderRadius: v.radiusCard,
+            boxShadow: '0 6px 24px rgba(0,0,0,0.25)',
+          }}
+        >
+          <TileHeading>{title} · all totals</TileHeading>
+          <Row label="Rate" value={fmt(d.rain.rateInPerHr, 2, ' in/hr')} />
+          {d.rain.lastHourIn != null && <Row label="Last hour" value={fmt(d.rain.lastHourIn, 2, ' in')} />}
+          {d.rain.last24hIn != null && <Row label="Last 24 h" value={fmt(d.rain.last24hIn, 2, ' in')} />}
+          <Row label="Today" value={fmt(d.rain.todayIn, 2, ' in')} />
+          <Row label="Yesterday" value={fmt(d.rain.yesterdayIn, 2, ' in')} />
+          {d.rain.stormIn != null && <Row label="Storm" value={fmt(d.rain.stormIn, 2, ' in')} />}
+          <Row label="Week" value={fmt(d.rain.weekIn, 2, ' in')} />
+          {d.rain.monthIn != null && <Row label="Month" value={fmt(d.rain.monthIn, 2, ' in')} />}
+          <Row label="Year" value={rainYearValue(d)} last />
+        </div>,
+        document.body,
+      )}
+    </Tile>
+  );
+};
 
 /* ──────────────────────────────────────────────────────────── 7. solar & uv */
 
