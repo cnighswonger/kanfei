@@ -70,6 +70,7 @@ class PublicRelaySender:
         self._target_url = ""
         self._secret = ""
         self._driver_type = ""
+        self._station_timezone = ""
         self._last_upload: float = 0.0
         self._consecutive_errors = 0
         self._effective_interval = BASE_UPLOAD_INTERVAL
@@ -123,7 +124,7 @@ class PublicRelaySender:
     # ---- Config reload ----
 
     def _reload_config(self) -> None:
-        """Read the four relay keys from ``station_config``."""
+        """Read the relay keys, plus the station timezone the identity push carries."""
         db = SessionLocal()
         try:
             rows = (
@@ -133,6 +134,7 @@ class PublicRelaySender:
                     "public_relay_target_url",
                     "public_relay_secret",
                     "station_driver_type",
+                    "station_timezone",
                 ]))
                 .all()
             )
@@ -141,6 +143,7 @@ class PublicRelaySender:
             self._target_url = cfg.get("public_relay_target_url", "").strip().rstrip("/")
             self._secret = cfg.get("public_relay_secret", "")
             self._driver_type = cfg.get("station_driver_type", "")
+            self._station_timezone = cfg.get("station_timezone", "")
         except Exception as exc:
             # A DB read failure here is NOT the relay's error to persist —
             # it's a Kanfei infrastructure fault.  Log and treat as
@@ -255,6 +258,10 @@ class PublicRelaySender:
             "firmware_date": getattr(hw, "firmware_date", None) if hw is not None else None,
             "product_sku": getattr(hw, "product_sku", None) if hw is not None else None,
             "capabilities": sorted(getattr(driver, "capabilities", set()) or []),
+            # The relay derives "yesterday" and other day boundaries from
+            # its own midnight; without this it falls back to its host
+            # clock, typically UTC on a cloud droplet.
+            "station_timezone": self._station_timezone or None,
         }
 
     async def _maybe_push_identity(self, driver: Any) -> None:
