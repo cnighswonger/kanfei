@@ -70,17 +70,12 @@ test.describe('Dashboard', () => {
     await expect(grid.getByText(ANCHOR.rainYesterday).first()).toBeVisible();
   });
 
-  test('rain ledger detail shows console month and storm totals', async ({ page }) => {
+  test('rain ledger shows console month and storm totals', async ({ page }) => {
     const rain = page.locator('[data-tile-id="rain"]').first();
-    await expect(rain.getByText('Month')).toHaveCount(0);
-    await rain.getByRole('button', { name: /All totals/ }).click();
-    const detail = page.getByRole('dialog', { name: /all totals/ });
-    await expect(detail.getByText('Month')).toBeVisible();
-    await expect(detail.getByText(ANCHOR.rainMonth)).toBeVisible();
-    await expect(detail.getByText('Storm')).toBeVisible();
-    await expect(detail.getByText(ANCHOR.rainStorm)).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(detail).toHaveCount(0);
+    await expect(rain.getByText('Month')).toBeVisible();
+    await expect(rain.getByText(ANCHOR.rainMonth)).toBeVisible();
+    await expect(rain.getByText('Storm')).toBeVisible();
+    await expect(rain.getByText(ANCHOR.rainStorm)).toBeVisible();
   });
 
   // Skipped: hero-tile chips render "High 81.0° · 3:48 PM" (full word

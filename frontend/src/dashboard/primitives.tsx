@@ -93,15 +93,13 @@ const CANONICAL_HEIGHT_FOR_TYPE = 1120;
  * height (which left Agriculture 217px short and dumped the slack into one
  * flex band, opening the voids under Drift risk and Water balance).
  */
-export const scaleVar = (designHeight: number, fit = 1): React.CSSProperties => {
+export const scaleVar = (designHeight: number): React.CSSProperties => {
   const canonicalK = `calc((100vh - var(--chrome-height, 65px)) / ${CANONICAL_HEIGHT_FOR_TYPE})`;
-  // `fit` (from useFitToHeight) scales both units together, so a
-  // composition that would overflow its fixed height shrinks uniformly.
   return {
     ['--k' as string]:
-      `calc(clamp(0.92px, calc((100vh - var(--chrome-height, 65px)) / ${designHeight}), 1.8px) * ${fit})`,
+      `clamp(0.92px, calc((100vh - var(--chrome-height, 65px)) / ${designHeight}), 1.8px)`,
     ['--kt' as string]:
-      `calc(clamp(${canonicalK}, calc((100vw - var(--sidebar-width, 220px)) / ${CANONICAL_WIDTH}), calc(${canonicalK} * 1.35)) * ${fit})`,
+      `clamp(${canonicalK}, calc((100vw - var(--sidebar-width, 220px)) / ${CANONICAL_WIDTH}), calc(${canonicalK} * 1.35))`,
   };
 };
 
