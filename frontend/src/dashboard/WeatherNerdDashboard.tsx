@@ -25,6 +25,7 @@ import type { DashboardData, NerdResolution } from './types';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useIsTablet } from '../hooks/useIsTablet';
 import { PersonaFooter } from './PersonaFooter';
+import { useFitToHeight } from './useFitToHeight';
 import { FullReadoutDivider } from './FullReadoutDivider';
 import { pathFor } from '../utils/gauges';
 import WindRoseDial from '../components/charts/WindRoseDial';
@@ -39,6 +40,7 @@ export const WeatherNerdDashboard: React.FC<{
   // v54 phase 3a: gate the right-side plate at phone width (§6).
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
+  const { ref: contentRef, fit } = useFitToHeight();
 
   // v54 phase 3d: the phone composition leads with "what is the station
   // doing?" — pressure premise + Zambretti/NWS + theta-e | reception
@@ -84,7 +86,7 @@ export const WeatherNerdDashboard: React.FC<{
   >
     <div
       style={{
-        ...scaleVar(DESIGN_HEIGHT),
+        ...scaleVar(DESIGN_HEIGHT, fit),
         // Bottom + side paddings in ``st()`` so the footer's
         // left, right and bottom edges match across personas.
         padding: `${s(20)} ${st(30)} ${st(20)}`,
@@ -132,6 +134,8 @@ export const WeatherNerdDashboard: React.FC<{
 
       {/* Content region — see EverydayDashboard for the rationale. */}
       <div
+        ref={contentRef}
+        data-fit-region
         style={{
           flex: 1,
           minHeight: 0,
