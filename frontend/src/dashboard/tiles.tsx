@@ -448,6 +448,8 @@ export const RainTile: React.FC<{ d: DashboardData; title?: string; style?: Reac
     <div style={{ marginTop: 'auto' }}>
       <Row label="Today" value={fmt(d.rain.todayIn, 2, ' in')} />
       <Row label="Yesterday" value={fmt(d.rain.yesterdayIn, 2, ' in')} />
+      {d.rain.stormIn != null && <Row label="Storm" value={fmt(d.rain.stormIn, 2, ' in')} />}
+      {d.rain.monthIn != null && <Row label="Month" value={fmt(d.rain.monthIn, 2, ' in')} />}
       {/* Year figure carries provenance when it's an archive-derived
           recomputation — Design v41.  The banner in Settings explains
           the situation once; the inline label explains the number

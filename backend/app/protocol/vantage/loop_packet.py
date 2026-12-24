@@ -93,6 +93,7 @@ class Loop2Data:
     day_rain: Optional[int] = None           # clicks
     rain_last_15min: Optional[int] = None    # clicks
     rain_last_hour: Optional[int] = None     # clicks
+    rain_last_24h: Optional[int] = None      # clicks
     # Barometer block (§X.2 bytes 60-70).  These are what a calibration
     # tool needs: the raw sensor reading, what the user has already
     # offset it by, and the corrected values the console displays.
@@ -515,6 +516,7 @@ def parse_loop2(raw: bytes) -> Optional[Loop2Data]:
     data.day_rain = struct.unpack_from("<H", raw, 50)[0]
     data.rain_last_15min = struct.unpack_from("<H", raw, 52)[0]
     data.rain_last_hour = struct.unpack_from("<H", raw, 54)[0]
+    data.rain_last_24h = struct.unpack_from("<H", raw, 58)[0]
 
     # UV / Solar
     data.uv_index = _valid_uv(raw[43])
@@ -669,7 +671,7 @@ def loop_to_snapshot(
         extra["transmitters_low_battery"] = low
     if loop.console_battery_voltage is not None:
         extra["console_battery_voltage"] = loop.console_battery_voltage
-    if loop.storm_rain is not None and loop.storm_rain > 0:
+    if loop.storm_rain is not None:
         extra["storm_rain_mm"] = _clicks_to_mm(loop.storm_rain, rain_click_inches)
     if loop.month_rain is not None:
         extra["month_rain_mm"] = _clicks_to_mm(loop.month_rain, rain_click_inches)
@@ -701,6 +703,8 @@ def loop_to_snapshot(
             extra["rain_15min_mm"] = _clicks_to_mm(loop2.rain_last_15min, rain_click_inches)
         if loop2.rain_last_hour is not None:
             extra["rain_hour_mm"] = _clicks_to_mm(loop2.rain_last_hour, rain_click_inches)
+        if loop2.rain_last_24h is not None:
+            extra["rain_24h_mm"] = _clicks_to_mm(loop2.rain_last_24h, rain_click_inches)
 
     return SensorSnapshot(
         inside_temp=inside_temp,

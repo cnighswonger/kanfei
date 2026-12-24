@@ -67,6 +67,11 @@ export interface RainData {
   yesterday?: ValueWithUnit | null;
   /** Rolling 7-day rainfall total from year-to-date counter diff. */
   weekly?: ValueWithUnit | null;
+  /** Console-side totals (Vantage); null where the station doesn't report them. */
+  monthly?: ValueWithUnit | null;
+  storm?: ValueWithUnit | null;
+  last_hour?: ValueWithUnit | null;
+  last_24h?: ValueWithUnit | null;
 }
 
 export interface DerivedData {
