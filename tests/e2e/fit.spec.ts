@@ -43,6 +43,14 @@ async function overflowReport(page: Page) {
 
 const FITS = { clipped: [], pageScrollY: 0, pageScrollX: 0 };
 
+// A live value each persona prints once /api/current has rendered. Weather
+// Nerd leads with pressure and doesn't show the outside temperature.
+const READY_TEXT: Record<(typeof PERSONAS)[number], string> = {
+  everyday: ANCHOR.outsideTemp,
+  agriculture: ANCHOR.outsideTemp,
+  weather_nerd: ANCHOR.barometer,
+};
+
 for (const persona of PERSONAS) {
   for (const theme of THEMES) {
     for (const [width, height] of VIEWPORTS) {
@@ -58,8 +66,7 @@ for (const persona of PERSONAS) {
         );
         await page.goto('/');
         await currentReady;
-        // Every persona prints the outside temperature; Weather Nerd rounds it.
-        await expect(page.locator('[data-dashboard]')).toContainText(ANCHOR.outsideTemp.split('.')[0]);
+        await expect(page.locator('[data-dashboard]')).toContainText(READY_TEXT[persona]);
         // Late layout-affecting inputs: history/forecast fetches and web fonts.
         await page.waitForLoadState('networkidle');
         await page.evaluate(() => document.fonts.ready);
@@ -72,3 +79,49 @@ for (const persona of PERSONAS) {
     }
   }
 }
+
+async function readFit(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const k = document.querySelector('[data-fit-region]')!.parentElement!.style.getPropertyValue('--k');
+    return Number(k.match(/\* ([\d.]+)\)$/)![1]);
+  });
+}
+
+// A descendant spilling out of a short parent scales with the fit, so
+// shrinking clears the overflow while the parent's own extent shows slack:
+// a measure that reads the two separately oscillates between them.
+test('fit settles under a scaling descendant spill and recovers when it is removed', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await page.addInitScript(() => {
+    localStorage.setItem('ui_persona', 'everyday');
+    localStorage.setItem('ui_theme', 'glaisher');
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-dashboard]')).toContainText(ANCHOR.outsideTemp);
+  await page.waitForLoadState('networkidle');
+  await page.waitForTimeout(500);
+  const baseline = await readFit(page);
+
+  await page.evaluate(() => {
+    const wrapper = document.createElement('div');
+    wrapper.id = 'spill';
+    wrapper.style.height = '0';
+    const spill = document.createElement('div');
+    spill.style.height = 'calc(700 * var(--k))';
+    wrapper.appendChild(spill);
+    document.querySelector('[data-band="a"]')!.appendChild(wrapper);
+  });
+  await expect.poll(() => readFit(page)).toBeLessThan(baseline);
+  await page.waitForTimeout(500);
+  const samples: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    samples.push(await readFit(page));
+    await page.waitForTimeout(100);
+  }
+  expect(new Set(samples).size, `fit kept changing: ${samples.join(', ')}`).toBe(1);
+  expect(await overflowReport(page)).toEqual(FITS);
+
+  await page.evaluate(() => document.getElementById('spill')!.remove());
+  // Growth stops inside the hook's 2% slack band, so "recovered" is within it.
+  await expect.poll(() => readFit(page)).toBeGreaterThan(baseline * 0.97);
+});

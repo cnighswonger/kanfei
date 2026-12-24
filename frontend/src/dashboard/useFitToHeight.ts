@@ -17,14 +17,9 @@ const GROW_SLACK = 0.02;
  * every time a tile changed shape, so this measures instead and returns the
  * factor to pass to `scaleVar(designHeight, fit)`.
  *
- * Attach `ref` to the overflow-hidden content region.  Overflow is read from
- * `scrollHeight`, which also sees descendants spilling out of fixed-height
- * tiles; slack is read from the children's extent, because `scrollHeight`
- * never reports less than the region's own height.  A child that absorbs
- * slack with `flex: 1` hides it all the same, so a window resize also resets
- * to 1.
- * The region's direct children are observed once, at mount: they must be
- * stable nodes (the persona bands are), not conditionally rendered.
+ * Attach `ref` to the overflow-hidden content region.  The region's direct
+ * children are observed once, at mount: they must be stable nodes (the persona
+ * bands are), not conditionally rendered.
  */
 export function useFitToHeight(): { ref: (el: HTMLElement | null) => void; fit: number } {
   const [el, setEl] = React.useState<HTMLElement | null>(null);
@@ -36,11 +31,23 @@ export function useFitToHeight(): { ref: (el: HTMLElement | null) => void; fit: 
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const top = el.getBoundingClientRect().top;
-        let bottom = top;
-        for (const child of el.children) bottom = Math.max(bottom, child.getBoundingClientRect().bottom);
         const avail = el.clientHeight;
-        const natural = el.scrollHeight > avail + 1 ? el.scrollHeight : bottom - top;
+        // Collapse the region for one synchronous layout so scrollHeight reports
+        // the content's own extent — including descendants spilling out of
+        // fixed-height tiles and slack inside flex: 1 bands — instead of being
+        // floored at the region's height.  The children are flex items with a
+        // min-height, so they're pinned too or they'd shrink to it.  Restored
+        // before the frame paints.
+        const children = [...el.children] as HTMLElement[];
+        const shrinks = children.map(c => c.style.flexShrink);
+        const { flex, height } = el.style;
+        children.forEach(c => { c.style.flexShrink = '0'; });
+        el.style.flex = '0 0 0px';
+        el.style.height = '0px';
+        const natural = el.scrollHeight;
+        el.style.flex = flex;
+        el.style.height = height;
+        children.forEach((c, i) => { c.style.flexShrink = shrinks[i]; });
         if (natural <= 0 || avail <= 0) return;
         setFit(f => {
           const ratio = avail / natural;
@@ -53,12 +60,9 @@ export function useFitToHeight(): { ref: (el: HTMLElement | null) => void; fit: 
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     for (const child of el.children) ro.observe(child);
-    const reset = () => setFit(1);
-    window.addEventListener('resize', reset);
     return () => {
       cancelAnimationFrame(frame);
       ro.disconnect();
-      window.removeEventListener('resize', reset);
     };
   }, [el]);
 
