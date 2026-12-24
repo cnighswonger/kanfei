@@ -1,3 +1,12 @@
+kanfei (0.1.0~beta112) unstable; urgency=medium
+
+  * Startup (#563, #572): the ET backfill from extra_json runs once and
+    records completion, instead of re-scanning every row on each boot.
+    Removes ~19 s from every restart on large databases and the
+    web/logger "database is locked" startup failures it caused.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Thu, 24 Dec 2026 22:56:48 +0000
+
 kanfei (0.1.0~beta111) unstable; urgency=medium
 
   * Dark theme (#571): filled tiles get inner padding, so headings and
