@@ -19,7 +19,7 @@ from dataclasses import asdict
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Ensure the backend package is importable when running from the backend/ dir
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -242,6 +242,7 @@ class LoggerDaemon:
         self.poller: Optional[Poller] = None
         self.poller_task: Optional[asyncio.Task] = None
         self._midnight_task: Optional[asyncio.Task] = None
+        self._warned_tz_fallback = False
         # Poll-stall watchdog (sub-issue #475 of umbrella #472).
         # Started alongside the daemon's stop_event wait; cancelled in
         # shutdown().  Its liveness signal is ``poll_stall_seconds``
@@ -1367,7 +1368,15 @@ class LoggerDaemon:
             pass
         finally:
             db.close()
-        # Fall back to system local timezone
+        # A cloud host is typically UTC, which puts every station-local day
+        # boundary hours off; say so once rather than drift silently.
+        if not self._warned_tz_fallback:
+            self._warned_tz_fallback = True
+            logger.warning(
+                "station_timezone is not set; using the host timezone (%s) "
+                "for station-local midnight",
+                datetime.now().astimezone().tzname(),
+            )
         return datetime.now().astimezone().tzinfo
 
     async def _midnight_rain_reset_loop(self) -> None:
@@ -2725,7 +2734,42 @@ class LoggerDaemon:
         if not isinstance(config, dict):
             raise RuntimeError("config must be a JSON object")
         drv.push_config(config)
+        self._adopt_upstream_timezone(config.get("station_timezone"))
         return {"success": True}
+
+    def _adopt_upstream_timezone(self, tz_name: Any) -> None:
+        """Store the source station's timezone as this relay's own.
+
+        The relay runs its own midnight rain reset and day-keyed queries;
+        they must roll at the source's midnight, not the droplet's host
+        clock.  The midnight loop re-reads the timezone each cycle, so a
+        change takes effect from the next scheduled reset.
+        """
+        if not isinstance(tz_name, str) or not tz_name:
+            return
+        try:
+            ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning("Ignoring unknown upstream station_timezone %r", tz_name)
+            return
+        db = SessionLocal()
+        try:
+            row = db.query(StationConfigModel).filter_by(key="station_timezone").first()
+            if row is not None and row.value == tz_name:
+                return
+            if row is None:
+                db.add(StationConfigModel(
+                    key="station_timezone",
+                    value=tz_name,
+                    updated_at=datetime.now(timezone.utc),
+                ))
+            else:
+                row.value = tz_name
+                row.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            logger.info("Adopted upstream station_timezone %s", tz_name)
+        finally:
+            db.close()
 
 
 # --------------- Entry point ---------------

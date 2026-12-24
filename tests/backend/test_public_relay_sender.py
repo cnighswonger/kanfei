@@ -216,6 +216,15 @@ class TestIdentity:
         assert body["capabilities"] == ["archive_sync"]
         assert body["station_type_code"] == 16
 
+    def test_identity_carries_station_timezone(self, clean_station_config):
+        _enable_relay()
+        _set("station_timezone", "America/New_York")
+        sender = PublicRelaySender()
+        mock = _install_mock_client(sender)
+        _run(sender.maybe_upload(_snapshot(), _FakeDriver()))
+        body = mock.post.call_args_list[1].kwargs["json"]
+        assert body["station_timezone"] == "America/New_York"
+
     def test_identity_skipped_when_unchanged(self, clean_station_config):
         _enable_relay()
         sender = PublicRelaySender()
