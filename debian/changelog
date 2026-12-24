@@ -1,3 +1,20 @@
+kanfei (0.1.0~beta107) unstable; urgency=medium
+
+  * Rain (#562): /api/current and the WebSocket broadcast now carry the
+    console's month, storm, last-hour and last-24h rain totals; the
+    Rain ledger tile shows Storm and Month rows when the station
+    reports them.  LOOP2 last-24h rain is now decoded, and a zero storm
+    total is stored rather than dropped.
+  * Serial (#557): wedged CP210x reconnects escalate to a USB device
+    reset.
+  * Forecast (#558): barometer tenths-hPa converted to thousandths-inHg
+    before the Zambretti forecast and pressure trend.
+  * Frontend dependencies: React 19.3, react-router-dom 7.18.4,
+    @react-three/fiber 9.8.1, drei 10.7.9, three 0.186.1, highcharts
+    13.1.1, vite 8.3.2, plus lint/type tooling bumps.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Thu, 24 Dec 2026 01:45:00 +0000
+
 kanfei (0.1.0~beta106) unstable; urgency=medium
 
   * Frontend / rain histogram (#548): the RainfallByHourTile (Everyday)
