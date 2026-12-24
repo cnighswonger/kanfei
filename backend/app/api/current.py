@@ -1,5 +1,6 @@
 """GET /api/current - Latest sensor reading with derived values."""
 
+import json
 import threading
 from datetime import datetime, timezone, timedelta
 from typing import Optional
@@ -13,6 +14,7 @@ from ..models.database import get_db
 from ..models.sensor_reading import SensorReadingModel
 from ..models.station_config import StationConfigModel
 from ..models.sensor_meta import convert, SENSOR_BOUNDS, SENSOR_DIVISORS, SENSOR_UNITS
+from ..services.console_rain import console_rain_totals
 from ..services.daily_extremes import (
     get_daily_extremes,
     get_month_extremes,
@@ -331,6 +333,7 @@ def get_current(db: Session = Depends(get_db)):
             "rate": _val("rain_rate", reading.rain_rate),
             "yesterday": _get_rain_yesterday(db),
             "weekly": get_weekly_delta(db, SensorReadingModel.rain_yearly, "rain_yearly"),
+            **console_rain_totals(json.loads(reading.extra_json) if reading.extra_json else None),
         },
         "derived": {
             "heat_index": _val("heat_index", reading.heat_index),

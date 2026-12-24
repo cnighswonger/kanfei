@@ -14,6 +14,7 @@ from typing import Any, Callable, Coroutine, Optional
 
 from sqlalchemy import func
 
+from .console_rain import console_rain_totals
 from .daily_extremes import (
     get_daily_extremes,
     get_month_extremes,
@@ -619,6 +620,7 @@ class Poller:
                 ),
                 "yesterday": {"value": round(self.rain_yesterday, 2), "unit": "in"},
                 "weekly": rain_weekly,
+                **console_rain_totals(snapshot.extra),
             },
             "derived": {
                 "heat_index": {"value": _derived_f(hi), "unit": "F"},

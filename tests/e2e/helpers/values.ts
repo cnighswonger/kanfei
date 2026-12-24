@@ -30,6 +30,8 @@ export const ANCHOR = {
   rainDaily: '0.00',
   rainYearly: '1.00',
   rainYesterday: '0.12',
+  rainMonth: '2.67 in',
+  rainStorm: '0.39 in',
   rainUnit: 'in',
 
   // Derived conditions: value.toFixed(1) + ' ' + unit

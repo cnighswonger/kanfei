@@ -99,6 +99,10 @@ export interface DashboardData {
     todayIn: number | null;
     yesterdayIn: number | null;
     yearIn: number | null;
+    /** Console month-to-date and current-storm totals; null when the
+     *  station doesn't report them, and the tile omits the row. */
+    monthIn?: number | null;
+    stormIn?: number | null;
     /**
      * Provenance for ``yearIn``.  ``'console'`` = raw Vue counter;
      * ``'archive'`` = summed from stored daily rain since the season
