@@ -23,9 +23,14 @@ def _wipe_station_config() -> None:
 
 
 def _all_rows() -> dict[str, str]:
+    """Mute-related rows only; init_database also records its own
+    one-time migration flags in station_config."""
     db = SessionLocal()
     try:
-        return {r.key: r.value for r in db.query(StationConfigModel).all()}
+        return {
+            r.key: r.value for r in db.query(StationConfigModel).all()
+            if "mute" in r.key
+        }
     finally:
         db.close()
 

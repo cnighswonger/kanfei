@@ -28,6 +28,43 @@ def get_db() -> Session:
         db.close()
 
 
+ET_BACKFILL_DONE_KEY = "migration_et_backfill_v1"
+
+
+def _backfill_et_from_extras(conn) -> None:
+    """Copy historical ET values from ``extra_json`` into the ET columns.
+
+    Guarded on:
+
+      - ``json_valid(extra_json)`` — a single malformed historical row
+        would otherwise abort startup with
+        ``OperationalError: malformed JSON`` when ``json_extract``
+        hit it.  The runtime readers (`/api/current`, `/api/station`,
+        `/api/astronomy`) already treat malformed extras as survivable;
+        the migration matches that tolerance.
+      - Column IS NULL — prevents double-updates on repeated runs.
+      - Key is present in the extras — leaves NULL when the row was
+        written by a non-ET-reporting driver.
+
+    ``round(...)`` (not ``CAST AS INTEGER``, which truncates) matches
+    the poller's live write path (``round(mm * 10)``) so backfilled
+    rows and freshly-polled rows use the same tenths-mm quantization.
+    """
+    for column, extra_key in (
+        ("et_daily", "et_daily_mm"),
+        ("et_monthly", "et_monthly_mm"),
+        ("et_yearly", "et_yearly_mm"),
+    ):
+        conn.execute(text(
+            f"UPDATE sensor_readings "
+            f"SET {column} = CAST(round(json_extract(extra_json, '$.{extra_key}') * 10) AS INTEGER) "
+            f"WHERE {column} IS NULL "
+            f"  AND extra_json IS NOT NULL "
+            f"  AND json_valid(extra_json) "
+            f"  AND json_extract(extra_json, '$.{extra_key}') IS NOT NULL"
+        ))
+
+
 def init_database() -> None:
     """Create all tables.
 
@@ -105,8 +142,7 @@ def init_database() -> None:
     # ET values are already in `extra_json` under keys `et_daily_mm`,
     # `et_monthly_mm`, `et_yearly_mm` (floats, millimetres).  Copy those
     # into the new columns as int tenths-mm so charts have full history
-    # from day one after the upgrade.  Idempotent — the backfill only
-    # UPDATES rows where the column is still NULL.
+    # from day one after the upgrade.  See ``_backfill_et_from_extras``.
     for column in ("et_daily", "et_monthly", "et_yearly"):
         with engine.connect() as conn:
             try:
@@ -116,36 +152,22 @@ def init_database() -> None:
                     f"ALTER TABLE sensor_readings ADD COLUMN {column} INTEGER"
                 ))
                 conn.commit()
-    # Backfill from extra_json.  Guarded on:
-    #
-    #   - ``json_valid(extra_json)`` — a single malformed historical row
-    #     would otherwise abort startup with
-    #     ``OperationalError: malformed JSON`` when ``json_extract``
-    #     hit it.  The runtime readers (`/api/current`, `/api/station`,
-    #     `/api/astronomy`) already treat malformed extras as survivable;
-    #     the migration matches that tolerance.
-    #   - Column IS NULL — prevents double-updates on repeated init runs.
-    #   - Key is present in the extras — leaves NULL when the row was
-    #     written by a non-ET-reporting driver.
-    #
-    # ``round(...)`` (not ``CAST AS INTEGER``, which truncates) matches
-    # the poller's live write path (``round(mm * 10)``) so backfilled
-    # rows and freshly-polled rows use the same tenths-mm quantization.
+    # Backfill once: the scan parses every row's JSON and matches nothing
+    # after the first run (non-ET rows stay NULL forever), so repeating it
+    # cost ~19 s per boot on a 1.5 M-row relay and, run by web and logger
+    # at once, tripped the 5 s busy timeout (#563).
     with engine.connect() as conn:
-        for column, extra_key in (
-            ("et_daily", "et_daily_mm"),
-            ("et_monthly", "et_monthly_mm"),
-            ("et_yearly", "et_yearly_mm"),
-        ):
+        done = conn.execute(
+            text("SELECT 1 FROM station_config WHERE key = :k"),
+            {"k": ET_BACKFILL_DONE_KEY},
+        ).first()
+        if done is None:
+            _backfill_et_from_extras(conn)
             conn.execute(text(
-                f"UPDATE sensor_readings "
-                f"SET {column} = CAST(round(json_extract(extra_json, '$.{extra_key}') * 10) AS INTEGER) "
-                f"WHERE {column} IS NULL "
-                f"  AND extra_json IS NOT NULL "
-                f"  AND json_valid(extra_json) "
-                f"  AND json_extract(extra_json, '$.{extra_key}') IS NOT NULL"
-            ))
-        conn.commit()
+                "INSERT OR IGNORE INTO station_config (key, value, updated_at) "
+                "VALUES (:k, 'done', CURRENT_TIMESTAMP)"
+            ), {"k": ET_BACKFILL_DONE_KEY})
+            conn.commit()
 
     # Migrate: cwop_mute_* → channel_mute_* (issue #162)
     # Mute keys were CWOP-specific in beta16; from beta17 they gate every
