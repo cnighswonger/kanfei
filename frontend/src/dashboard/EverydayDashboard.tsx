@@ -14,8 +14,9 @@
  * authenticated view — the mock's numbers (787 / 150) undercounted every tile
  * once real data landed, and the scaleVar / minHeight budget was ~90 px light
  * so ``overflow: hidden`` on the content region clipped Console clock and Last
- * poll off the last tile.  Design v50 §1 remeasured against HEAD; update these
- * numbers again if a tile's content shape changes.
+ * poll off the last tile.  Design v50 §1 remeasured against HEAD.  These are
+ * the design budget, not a guarantee: ``useFitToHeight`` shrinks the scale
+ * when live content outgrows them, and the E2E no-clip guard fails if it can't.
  *
  *   title row               51
  *   band A   739 / 547    ~845    left column taller: hero 270 + chart 357 + rain/solar 178 (+2*gap 40)
@@ -26,6 +27,7 @@ import React from 'react';
 import { v, type, SectionLabel, TileHeading, Row, Tile, fmt, fmtInt, fmtTime, s, st, scaleVar, mType, CONTENT_CAP } from './primitives';
 import type { DashboardData } from './types';
 import { PersonaFooter } from './PersonaFooter';
+import { useFitToHeight } from './useFitToHeight';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useIsTablet } from '../hooks/useIsTablet';
 import { FullReadoutDivider } from './FullReadoutDivider';
@@ -45,6 +47,7 @@ export const EverydayDashboard: React.FC<{ d: DashboardData; themeLabel: string 
   // 768 px behaves exactly as before.
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
+  const { ref: contentRef, fit } = useFitToHeight();
 
   // v54 phase 3b: phone tier is an entirely different composition
   // — reduced tile set above a FULL READOUT divider, the existing
@@ -94,7 +97,7 @@ export const EverydayDashboard: React.FC<{ d: DashboardData; themeLabel: string 
         // content-region was clipping Console clock and Last poll off
         // the last tile.  Bumped to 1240 (measured 1230, rounded up
         // to the next 10) per Design v50 §1.
-        ...scaleVar(1240),
+        ...scaleVar(1240, fit),
         // Bottom + side paddings in ``st()`` so the footer's left,
         // right and bottom edges land at the same physical pixels
         // across personas (``s()`` is per-persona ``--k``, ``st()``
@@ -164,6 +167,8 @@ export const EverydayDashboard: React.FC<{ d: DashboardData; themeLabel: string 
         (footer pushed down by content-region's ``flex: 1``) or over
         (content-region clips, footer stays in view). */}
     <div
+      ref={contentRef}
+      data-fit-region
       style={{
         flex: 1,
         minHeight: 0,
