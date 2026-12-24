@@ -1,3 +1,10 @@
+kanfei (0.1.0~beta111) unstable; urgency=medium
+
+  * Dark theme (#571): filled tiles get inner padding, so headings and
+    values no longer sit on the card edges.  Paper themes are unchanged.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Thu, 24 Dec 2026 22:39:53 +0000
+
 kanfei (0.1.0~beta110) unstable; urgency=medium
 
   * Public relay (#564, #569): the private station sends its timezone
