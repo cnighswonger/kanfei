@@ -1,3 +1,15 @@
+kanfei (0.1.0~beta108) unstable; urgency=medium
+
+  * Dashboards (#566): every persona now fits its window with no scroll
+    or clip.  The content scales down evenly when it would overflow and
+    back up when there is room, fixing the cut-off bottom band
+    (Rainfall by hour, Console & link) on wide desktop windows.
+  * Rain ledger (#566): the tile shows rate, Today, Yesterday and Year;
+    an "All totals" detail lists every rain figure the station serves,
+    including last hour, last 24 h, storm, week and month.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Thu, 24 Dec 2026 18:09:18 +0000
+
 kanfei (0.1.0~beta107) unstable; urgency=medium
 
   * Rain (#562): /api/current and the WebSocket broadcast now carry the
