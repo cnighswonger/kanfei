@@ -20,15 +20,17 @@ async function overflowReport(page: Page) {
   return page.evaluate(() => {
     const root = document.querySelector('[data-dashboard]');
     if (!root) return { error: 'no [data-dashboard]' };
+    // The shell ancestors clip too, so they count alongside the dashboard.
+    const ancestors: Element[] = [];
+    for (let a = root.parentElement; a && a !== document.documentElement; a = a.parentElement) ancestors.push(a);
     const clipped: string[] = [];
-    for (const el of [root, ...root.querySelectorAll('*')] as HTMLElement[]) {
-      const oy = getComputedStyle(el).overflowY;
-      if (oy === 'visible' || el.clientHeight === 0) continue;
-      const over = el.scrollHeight - el.clientHeight;
-      if (over > 1) {
-        const tag = el.getAttribute('data-band') ?? el.getAttribute('data-tile-id') ?? el.tagName;
-        clipped.push(`${tag} (${oy}) over by ${over}px`);
-      }
+    for (const el of [...ancestors, root, ...root.querySelectorAll('*')] as HTMLElement[]) {
+      const cs = getComputedStyle(el);
+      const tag = el.getAttribute('data-band') ?? el.getAttribute('data-tile-id') ?? el.tagName;
+      const overY = el.scrollHeight - el.clientHeight;
+      const overX = el.scrollWidth - el.clientWidth;
+      if (cs.overflowY !== 'visible' && el.clientHeight > 0 && overY > 1) clipped.push(`${tag} (y ${cs.overflowY}) over by ${overY}px`);
+      if (cs.overflowX !== 'visible' && el.clientWidth > 0 && overX > 1) clipped.push(`${tag} (x ${cs.overflowX}) over by ${overX}px`);
     }
     const doc = document.documentElement;
     return {
@@ -38,6 +40,8 @@ async function overflowReport(page: Page) {
     };
   });
 }
+
+const FITS = { clipped: [], pageScrollY: 0, pageScrollX: 0 };
 
 for (const persona of PERSONAS) {
   for (const theme of THEMES) {
@@ -56,12 +60,14 @@ for (const persona of PERSONAS) {
         await currentReady;
         // Every persona prints the outside temperature; Weather Nerd rounds it.
         await expect(page.locator('[data-dashboard]')).toContainText(ANCHOR.outsideTemp.split('.')[0]);
-        // Let the fit settle: it re-measures on the frame after each resize.
-        await expect.poll(() => overflowReport(page), { timeout: 5_000 }).toEqual({
-          clipped: [],
-          pageScrollY: 0,
-          pageScrollX: 0,
-        });
+        // Late layout-affecting inputs: history/forecast fetches and web fonts.
+        await page.waitForLoadState('networkidle');
+        await page.evaluate(() => document.fonts.ready);
+        // The fit re-measures a frame after each resize, so poll for the first
+        // passing frame, then require it to still hold once things are quiet.
+        await expect.poll(() => overflowReport(page), { timeout: 5_000 }).toEqual(FITS);
+        await page.waitForTimeout(1_500);
+        expect(await overflowReport(page)).toEqual(FITS);
       });
     }
   }

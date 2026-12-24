@@ -17,9 +17,14 @@ const GROW_SLACK = 0.02;
  * every time a tile changed shape, so this measures instead and returns the
  * factor to pass to `scaleVar(designHeight, fit)`.
  *
- * Attach `ref` to the overflow-hidden content region.  The natural height is
- * read from its children's extent, which only grows back if no child absorbs
- * slack with `flex: 1` — so a window resize resets to 1 and re-measures.
+ * Attach `ref` to the overflow-hidden content region.  Overflow is read from
+ * `scrollHeight`, which also sees descendants spilling out of fixed-height
+ * tiles; slack is read from the children's extent, because `scrollHeight`
+ * never reports less than the region's own height.  A child that absorbs
+ * slack with `flex: 1` hides it all the same, so a window resize also resets
+ * to 1.
+ * The region's direct children are observed once, at mount: they must be
+ * stable nodes (the persona bands are), not conditionally rendered.
  */
 export function useFitToHeight(): { ref: (el: HTMLElement | null) => void; fit: number } {
   const [el, setEl] = React.useState<HTMLElement | null>(null);
@@ -34,8 +39,8 @@ export function useFitToHeight(): { ref: (el: HTMLElement | null) => void; fit: 
         const top = el.getBoundingClientRect().top;
         let bottom = top;
         for (const child of el.children) bottom = Math.max(bottom, child.getBoundingClientRect().bottom);
-        const natural = Math.max(el.scrollHeight, bottom - top);
         const avail = el.clientHeight;
+        const natural = el.scrollHeight > avail + 1 ? el.scrollHeight : bottom - top;
         if (natural <= 0 || avail <= 0) return;
         setFit(f => {
           const ratio = avail / natural;
