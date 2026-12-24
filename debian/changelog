@@ -1,3 +1,15 @@
+kanfei (0.1.0~beta110) unstable; urgency=medium
+
+  * Public relay (#564, #569): the private station sends its timezone
+    with its identity, and the relay adopts it, so Rain Yesterday and
+    other station-local-day figures roll at the station's midnight
+    rather than the relay host's (UTC).  A timezone change reschedules
+    the pending midnight instead of firing a stale rollover.
+  * An unset station_timezone now logs a warning once, naming the host
+    timezone it falls back to.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Thu, 24 Dec 2026 21:45:30 +0000
+
 kanfei (0.1.0~beta109) unstable; urgency=medium
 
   * Rain ledger (#566, #568): the tile shows rate, Today, Yesterday and
