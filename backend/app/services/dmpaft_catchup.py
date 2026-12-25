@@ -50,7 +50,7 @@ import bisect
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Protocol
+from typing import Optional, Protocol
 
 from sqlalchemy import func
 
@@ -107,30 +107,24 @@ class _VantageBackfillDriver(Protocol):
     ) -> list[VantageArchiveRecord]: ...
 
 
-def _local_tzinfo() -> Any:
-    """Return the system's current local timezone.
-
-    The Vantage console's clock is set to system local time (see
-    ``LoggerDaemon._connect`` clock-sync block), so DMPAFT records
-    come back as naive datetimes in the same local zone.  Live
-    ``sensor_readings`` rows are written as UTC by ``Poller``, so
-    backfilled rows need the same convention or ``/api/history``
-    will chart them at the wrong hour.
-    """
-    return datetime.now().astimezone().tzinfo
-
-
 def _to_utc_naive(local_naive: datetime) -> datetime:
     """Convert a naive local-time datetime to a naive-UTC datetime.
 
-    Naive-in / naive-out so the storage convention matches the
-    live-write path exactly — ``Poller`` writes
-    ``datetime.now(timezone.utc)`` and SQLAlchemy's ``DateTime`` column
-    silently drops the tz info, so what's stored is naive-UTC.
+    The Vantage console's clock is set to system local time (see
+    ``LoggerDaemon._connect`` clock-sync block), so DMPAFT records come
+    back as naive local datetimes, while live rows are stored as naive
+    UTC.  ``astimezone`` on a naive value applies the system zone's
+    rules at that instant, so a record from before a DST change gets
+    that day's offset, not today's.
     """
-    aware_local = local_naive.replace(tzinfo=_local_tzinfo())
-    aware_utc = aware_local.astimezone(timezone.utc)
-    return aware_utc.replace(tzinfo=None)
+    return local_naive.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _to_local_naive(utc_naive: datetime) -> datetime:
+    """Inverse of ``_to_utc_naive``, with the same per-instant rules."""
+    return (
+        utc_naive.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    )
 
 
 def _floor_timestamp() -> datetime:
@@ -143,6 +137,9 @@ def _floor_timestamp() -> datetime:
     restart, or a reconnect whose catchup was skipped) still finds the
     outage.  With no hole, the newest reading; with no readings, a
     fixed horizon so a fresh install doesn't pull the entire ring.
+    That horizon is pinned to a local midnight so it stays the same
+    from call to call: the caller runs one catchup per distinct floor,
+    and a floor that moved every call would never repeat (#505).
     Returned in the console's local zone as a naive datetime, since
     that is what DMPAFT compares against.
     """
@@ -161,10 +158,9 @@ def _floor_timestamp() -> datetime:
         db.close()
 
     if newest_utc is None:
-        local_naive = (
-            datetime.now(timezone.utc) - FRESH_INSTALL_HORIZON
-        ).astimezone().replace(tzinfo=None)
-        return local_naive
+        return (datetime.now() - FRESH_INSTALL_HORIZON).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
 
     floor_utc = newest_utc
     points = recent + [now_utc]
@@ -173,13 +169,7 @@ def _floor_timestamp() -> datetime:
             floor_utc = points[i - 1]
             break
 
-    # sensor_readings.timestamp is stored as naive UTC (see
-    # ``_to_utc_naive`` note).  Attach UTC, convert to local, strip tz.
-    return (
-        floor_utc.replace(tzinfo=timezone.utc)
-        .astimezone(_local_tzinfo())
-        .replace(tzinfo=None)
-    )
+    return _to_local_naive(floor_utc)
 
 
 async def async_backfill_from_vantage(

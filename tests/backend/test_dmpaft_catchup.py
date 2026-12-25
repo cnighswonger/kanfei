@@ -14,6 +14,7 @@ Pins the reconnect-time console-archive backfill:
   reconnect path.
 """
 
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -27,6 +28,7 @@ from app.services.dmpaft_catchup import (
     MAX_BACKFILL_RECORDS,
     async_backfill_from_vantage,
     _floor_timestamp,
+    _to_local_naive,
     _to_utc_naive,
 )
 
@@ -96,12 +98,36 @@ class TestFreshInstall:
         n, _rows = await async_backfill_from_vantage(drv, STATION_TYPE_VUE)
         assert n == 1
         assert drv.asked_after is not None
-        expected_floor = datetime.now() - FRESH_INSTALL_HORIZON
-        # Some slack for the wall-clock delta between the two now()
-        # calls; the point is the horizon shape, not exact seconds.
-        assert abs(
-            (drv.asked_after - expected_floor).total_seconds(),
-        ) < 60
+        expected_floor = (datetime.now() - FRESH_INSTALL_HORIZON).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        assert drv.asked_after == expected_floor
+
+    async def test_horizon_floor_is_stable_between_calls(self):
+        """The daemon runs one catchup per distinct floor.  A floor
+        that moved on every call would let an interrupted catchup on
+        an empty DB repeat on every reconnect (#505)."""
+        assert _floor_timestamp() == _floor_timestamp()
+
+    async def test_daemon_retries_nothing_on_empty_db(self, monkeypatch):
+        """Real floor function, empty DB, a catchup that is
+        interrupted before inserting anything: the next reconnect's
+        catchup must be skipped."""
+        import logger_main
+        from unittest.mock import AsyncMock, MagicMock
+
+        d = logger_main.LoggerDaemon.__new__(logger_main.LoggerDaemon)
+        d.driver = MagicMock()
+        d.driver.async_dmpaft = AsyncMock()
+        d.relay_sender = MagicMock()
+        d._catchup_floor = None
+        backfill = AsyncMock(return_value=(0, []))
+        monkeypatch.setattr(logger_main, "async_backfill_from_vantage", backfill)
+
+        for _ in range(3):
+            await d._bg_dmpaft_catchup(STATION_TYPE_VUE)
+
+        assert backfill.await_count == 1
 
 
 class TestInsertion:
@@ -471,3 +497,32 @@ class TestCatchupToRelayHandoff:
         second_n, second_rows = await async_backfill_from_vantage(drv, STATION_TYPE_VUE)
         assert second_n == 0
         assert second_rows == []
+
+
+@pytest.fixture
+def new_york(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+class TestDstConversion:
+    """Conversions use the offset in force at the timestamp, not
+    today's.  A hole that began before a DST change would otherwise be
+    requested an hour off — in spring, an hour late, losing records."""
+
+    def test_summer_and_winter_floors_use_their_own_offsets(self, new_york):
+        assert _to_local_naive(datetime(2026, 7, 1, 12)) == datetime(2026, 7, 1, 8)
+        assert _to_local_naive(datetime(2026, 1, 15, 12)) == datetime(2026, 1, 15, 7)
+
+    def test_archive_stamps_use_their_own_offsets(self, new_york):
+        assert _to_utc_naive(datetime(2026, 7, 1, 8)) == datetime(2026, 7, 1, 12)
+        assert _to_utc_naive(datetime(2026, 1, 15, 7)) == datetime(2026, 1, 15, 12)
+
+    def test_either_side_of_fall_back(self, new_york):
+        """2026-11-01 06:00 UTC is 01:00 EST, after the change; one
+        day earlier the same UTC hour is 02:00 EDT."""
+        assert _to_local_naive(datetime(2026, 10, 31, 6)) == datetime(2026, 10, 31, 2)
+        assert _to_local_naive(datetime(2026, 11, 1, 12)) == datetime(2026, 11, 1, 7)
