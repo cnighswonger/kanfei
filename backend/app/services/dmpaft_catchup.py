@@ -17,7 +17,8 @@ Scope:
   address-keyed (unique constraint ``archive_address``,
   ``record_time``); DMPAFT rows have no meaningful address, and
   the archive-records lens isn't what ``/api/history`` looks at.
-- Idempotent by timestamp — running twice does not duplicate rows.
+- Idempotent — a record close to an existing reading is skipped, so
+  running twice does not duplicate rows.
 - Duty-cycle safe: hardware I/O is bounded by ``max_records`` and
   the caller runs this as a background task so the poll cadence
   isn't blocked.
@@ -45,6 +46,7 @@ DST caveat:
   if this ever becomes visible in a real trace.
 """
 
+import bisect
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -76,6 +78,20 @@ MAX_BACKFILL_RECORDS = 3000
 # the ring at 1-min interval; on a 30-min-interval station it grabs
 # ~144 records, still well below MAX_BACKFILL_RECORDS.
 FRESH_INSTALL_HORIZON = timedelta(days=3)
+
+# A hole longer than this between consecutive readings is an outage
+# worth asking the console about; live polling writes every ~10 s.
+GAP_THRESHOLD = timedelta(minutes=5)
+# How far back to look for a hole.  The console ring holds ~2560
+# records, ~42 h at a 1-min archive interval.  A hole older than the
+# ring can never be filled, and choosing it would re-request the whole
+# ring on every connect.
+GAP_LOOKBACK = timedelta(hours=36)
+# An archive record closer than this to an existing reading describes
+# a period the live poller already covered, so it is not inserted.
+# Strictly closer: archive records sit exactly one interval (>= 1 min)
+# apart, so a previously backfilled neighbour must not count.
+COVERED_WINDOW = timedelta(seconds=60)
 
 
 class _VantageBackfillDriver(Protocol):
@@ -120,15 +136,25 @@ def _to_utc_naive(local_naive: datetime) -> datetime:
 def _floor_timestamp() -> datetime:
     """Timestamp to ask the console for records AFTER.
 
-    Uses the newest ``sensor_readings`` row when one exists (the tight
-    reconnect case), else falls back to a fixed horizon so a fresh
-    install doesn't pull the entire ring.  Returned in the console's
-    local zone as a naive datetime, since that is what DMPAFT
-    compares against.
+    The start of the most recent hole in ``sensor_readings`` within
+    ``GAP_LOOKBACK``, where the stretch from the newest reading to now
+    counts as a hole too.  Keying off the hole rather than the newest
+    reading means a catchup that runs after the poller has resumed (a
+    restart, or a reconnect whose catchup was skipped) still finds the
+    outage.  With no hole, the newest reading; with no readings, a
+    fixed horizon so a fresh install doesn't pull the entire ring.
+    Returned in the console's local zone as a naive datetime, since
+    that is what DMPAFT compares against.
     """
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     db = SessionLocal()
     try:
-        newest_utc = db.query(
+        recent = [
+            ts for (ts,) in db.query(SensorReadingModel.timestamp)
+            .filter(SensorReadingModel.timestamp >= now_utc - GAP_LOOKBACK)
+            .order_by(SensorReadingModel.timestamp)
+        ]
+        newest_utc = recent[-1] if recent else db.query(
             func.max(SensorReadingModel.timestamp),
         ).scalar()
     finally:
@@ -140,10 +166,17 @@ def _floor_timestamp() -> datetime:
         ).astimezone().replace(tzinfo=None)
         return local_naive
 
+    floor_utc = newest_utc
+    points = recent + [now_utc]
+    for i in range(len(points) - 1, 0, -1):
+        if points[i] - points[i - 1] > GAP_THRESHOLD:
+            floor_utc = points[i - 1]
+            break
+
     # sensor_readings.timestamp is stored as naive UTC (see
     # ``_to_utc_naive`` note).  Attach UTC, convert to local, strip tz.
     return (
-        newest_utc.replace(tzinfo=timezone.utc)
+        floor_utc.replace(tzinfo=timezone.utc)
         .astimezone(_local_tzinfo())
         .replace(tzinfo=None)
     )
@@ -153,6 +186,7 @@ async def async_backfill_from_vantage(
     driver: _VantageBackfillDriver,
     station_type_code: int,
     max_records: int = MAX_BACKFILL_RECORDS,
+    after_local: Optional[datetime] = None,
 ) -> tuple[int, list[dict]]:
     """Pull archive records after the last-known live sample and
     insert them into ``sensor_readings``.  Returns
@@ -176,11 +210,14 @@ async def async_backfill_from_vantage(
     atomic accept/reject keeps the sender's fan-out honest — the
     dict list is exactly what committed.
 
-    Safe to call redundantly — dedupes on ``timestamp`` before
-    insert, so overlap with existing live samples or a prior
-    backfill drops silently to a no-op for those rows.
+    Safe to call redundantly — a record within ``COVERED_WINDOW`` of
+    an existing reading is skipped, so overlap with live samples or a
+    prior backfill drops silently to a no-op for those rows.  Asking
+    from the start of an older hole returns the live-covered stretch
+    after it too; this is what keeps those records out.
     """
-    after_local = _floor_timestamp()
+    if after_local is None:
+        after_local = _floor_timestamp()
     logger.info(
         "DMPAFT catchup: requesting archive records after %s (local)",
         after_local.isoformat(),
@@ -207,12 +244,15 @@ async def async_backfill_from_vantage(
     row_dicts: list[dict] = []
     db = SessionLocal()
     try:
-        for rec in records:
-            ts_utc = _to_utc_naive(rec.timestamp)
-            existing = db.query(SensorReadingModel.id).filter(
-                SensorReadingModel.timestamp == ts_utc,
-            ).first()
-            if existing is not None:
+        stamps = [_to_utc_naive(rec.timestamp) for rec in records]
+        taken = [
+            ts for (ts,) in db.query(SensorReadingModel.timestamp)
+            .filter(SensorReadingModel.timestamp >= min(stamps) - COVERED_WINDOW)
+            .order_by(SensorReadingModel.timestamp)
+        ]
+        for rec, ts_utc in zip(records, stamps):
+            i = bisect.bisect_right(taken, ts_utc - COVERED_WINDOW)
+            if i < len(taken) and taken[i] < ts_utc + COVERED_WINDOW:
                 skipped += 1
                 continue
             row = _project_to_sensor_reading(rec, ts_utc, station_type_code)
