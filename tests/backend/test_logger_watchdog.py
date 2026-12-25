@@ -924,3 +924,35 @@ class TestCp210xUsbResetEscalation:
         daemon._remember_usb_port("/dev/ttyUSB0")
 
         assert daemon._usb_port_dir == hub_port.resolve()
+
+    async def test_shutdown_during_power_off_restores_the_port(
+        self, daemon, monkeypatch, tmp_path,
+    ):
+        """A service stop that lands inside the off interval must
+        switch the port back on before the process exits: a fresh
+        process has neither a tty nor a remembered port to recover
+        it from."""
+        port_dir = tmp_path / "1-5-port3"
+        port_dir.mkdir()
+        disable = port_dir / "disable"
+        disable.write_text("0")
+        daemon._usb_port_dir = port_dir
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: None)
+        monkeypatch.setattr(logger_main, "_USB_POWER_OFF_SECONDS", 60)
+        exits: list[int] = []
+        monkeypatch.setattr(logger_main.os, "_exit", exits.append)
+        monkeypatch.setattr(daemon.relay_sender, "close", AsyncMock())
+
+        daemon._watchdog_task = asyncio.create_task(
+            daemon._attempt_usb_port_power_cycle("/dev/ttyUSB0"),
+        )
+        for _ in range(100):
+            if disable.read_text() == "1":
+                break
+            await asyncio.sleep(0.01)
+        assert disable.read_text() == "1"
+
+        await daemon.shutdown()
+
+        assert disable.read_text() == "0"
+        assert exits == [0]

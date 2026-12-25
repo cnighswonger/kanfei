@@ -15,7 +15,6 @@ import logging
 import os
 import signal
 import sys
-import time
 from dataclasses import asdict
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
@@ -828,15 +827,8 @@ class LoggerDaemon:
             return
         disable = port_dir / "disable"
 
-        def _cycle() -> None:
-            disable.write_text("1")
-            try:
-                time.sleep(_USB_POWER_OFF_SECONDS)
-            finally:
-                disable.write_text("0")
-
         try:
-            await asyncio.to_thread(_cycle)
+            disable.write_text("1")
         except PermissionError:
             logger.error(
                 "USB power cycle: EACCES on %s — kanfei udev rule not "
@@ -846,6 +838,20 @@ class LoggerDaemon:
         except OSError as exc:
             logger.warning("USB power cycle on %s failed: %s", disable, exc)
             return
+        # The writes stay synchronous and the wait stays on the loop so
+        # that a cancellation (service stop) restores power before the
+        # task ends.  A fresh process cannot find a port left off: the
+        # adapter has no tty and nothing is cached yet.
+        try:
+            await asyncio.sleep(_USB_POWER_OFF_SECONDS)
+        finally:
+            try:
+                disable.write_text("0")
+            except OSError as exc:
+                logger.error(
+                    "USB power cycle: could not re-enable %s: %s",
+                    disable, exc,
+                )
 
         self._usb_power_cycle_count += 1
         logger.warning(
