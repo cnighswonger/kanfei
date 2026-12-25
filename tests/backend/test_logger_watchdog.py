@@ -618,8 +618,9 @@ class TestCp210xUsbResetEscalation:
         # did complete, not just skip past the counter line.
         assert daemon.poller is not None
 
+    @pytest.mark.parametrize("via_by_id", [False, True])
     async def test_usbdevfs_reset_resolves_sys_path_and_issues_ioctl(
-        self, daemon, monkeypatch, tmp_path,
+        self, daemon, monkeypatch, tmp_path, via_by_id,
     ):
         """``_attempt_usbdevfs_reset`` walks /sys/class/tty/<name>
         upward until it finds busnum+devnum, then opens
@@ -639,6 +640,16 @@ class TestCp210xUsbResetEscalation:
         class_tty = sys_root / "class" / "tty"
         class_tty.mkdir(parents=True)
         (class_tty / "ttyFAKE").symlink_to(tty_leaf)
+
+        port = "/dev/ttyFAKE"
+        if via_by_id:
+            dev_node = tmp_path / "dev" / "ttyFAKE"
+            dev_node.parent.mkdir()
+            dev_node.touch()
+            by_id = tmp_path / "by-id" / "usb-Silicon_Labs_CP2102-if00-port0"
+            by_id.parent.mkdir()
+            by_id.symlink_to(dev_node)
+            port = str(by_id)
 
         # Point the helper's resolver at the fake tree.  monkey-patch
         # the Path constructor only inside the helper by patching
@@ -674,7 +685,7 @@ class TestCp210xUsbResetEscalation:
         monkeypatch.setattr(logger_main.os, "close", _fake_close)
         monkeypatch.setattr(_fcntl, "ioctl", _fake_ioctl)
 
-        await daemon._attempt_usbdevfs_reset("/dev/ttyFAKE")
+        await daemon._attempt_usbdevfs_reset(port)
 
         assert opened_nodes == ["/dev/bus/usb/003/017"]
         assert ioctl_calls == [(999, logger_main._USBDEVFS_RESET)]

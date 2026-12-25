@@ -688,7 +688,9 @@ class LoggerDaemon:
         """
         import fcntl
 
-        tty_name = os.path.basename(port)
+        # A /dev/serial/by-id/ symlink must be resolved first: its own
+        # basename is not a name under /sys/class/tty.
+        tty_name = os.path.basename(os.path.realpath(port))
         # /sys/class/tty/ttyUSB0 →
         #   /sys/devices/.../usb1/1-5/1-5.3/1-5.3:1.0/ttyUSB0/tty/ttyUSB0
         # Walk up to the first ancestor directory with busnum+devnum
