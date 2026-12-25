@@ -1,3 +1,16 @@
+kanfei (0.1.0~beta113) unstable; urgency=medium
+
+  * Serial recovery (#573): the CP210x USB reset now works with
+    /dev/serial/by-id/ ports, and once resets are exhausted the logger
+    power-cycles the adapter's hub port every ~5 minutes until it
+    returns. A new udev rule lets the logger switch that port.
+  * Console archive catchup (#574): after an outage the logger fills the
+    most recent gap in the chart from the console's archive, once per
+    gap rather than once per process, and finds it even after polling
+    has resumed.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Fri, 25 Dec 2026 17:01:02 +0000
+
 kanfei (0.1.0~beta112) unstable; urgency=medium
 
   * Startup (#563, #572): the ET backfill from extra_json runs once and
