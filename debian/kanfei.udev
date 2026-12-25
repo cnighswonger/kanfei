@@ -18,3 +18,10 @@
 # + trigger is handled by the udev maintainer scripts dh_installudev
 # inserts for us.
 SUBSYSTEM=="usb", ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea60|ea61|ea63|ea70|ea71", MODE="0660", GROUP="dialout"
+
+# The last recovery tier switches the adapter's hub port off and on via
+# the port's sysfs ``disable`` attribute, which is root-only by default.
+# The kernel creates the device's ``port`` link just after the add
+# uevent, so wait briefly for it.  The attribute belongs to the hub, so
+# the grant outlives the power cycle that removes the adapter itself.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ACTION!="remove", ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea60|ea61|ea63|ea70|ea71", RUN+="/bin/sh -c 'f=/sys%p/port/disable; for i in 1 2 3 4 5 6 7 8 9 10; do [ -e $$f ] && break; sleep 0.1; done; chgrp dialout $$f && chmod g+w $$f'"

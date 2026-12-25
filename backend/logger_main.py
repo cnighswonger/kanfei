@@ -15,6 +15,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from dataclasses import asdict
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
@@ -232,6 +233,16 @@ _USBDEVFS_RESET = 0x5514
 # brief grace period before the next ``_connect`` call tries to
 # open the port.  0.5 s matches what a cable reseat sees empirically.
 _USB_REENUMERATE_GRACE_SECONDS = 0.5
+# Last tier, once the resets have run out: switch the hub port off and
+# on.  This cuts Vbus where the hub supports per-port power, and it is
+# what recovered vsits-02 on 2026-12-25 after USBDEVFS_RESET left the
+# chip refusing SET_CONFIGURATION (-71).  Repeats every N further
+# failures (~5 min at the 10 s tick) rather than giving up, because a
+# wedged chip left alone stays wedged until a human visits.
+USB_POWER_CYCLE_EVERY = 30
+_USB_POWER_OFF_SECONDS = 3.0
+# Re-enumeration plus the cp210x bind took ~4 s on vsits-02.
+_USB_POWER_ON_GRACE_SECONDS = 6.0
 
 
 class LoggerDaemon:
@@ -285,6 +296,12 @@ class LoggerDaemon:
         self._reconnect_fail_streak: int = 0
         self._usb_reset_count: int = 0
         self._last_usb_reset_at: Optional[datetime] = None
+        # Hub port directory of the serial adapter, remembered at the
+        # last good connect.  A wedged or half-reset adapter can lose
+        # its tty, after which the port can no longer be found from
+        # the device path; the hub's port directory survives that.
+        self._usb_port_dir: Optional[Path] = None
+        self._usb_power_cycle_count: int = 0
 
     # ---- helpers for LinkDriver-specific operations ----
 
@@ -471,6 +488,7 @@ class LoggerDaemon:
 
             self.poller_task = asyncio.create_task(self.poller.run())
             logger.info("Poller started (%ds interval)", poll_interval)
+            self._remember_usb_port(port)
 
             self._midnight_task = asyncio.create_task(self._midnight_rain_reset_loop())
         except Exception:
@@ -648,6 +666,12 @@ class LoggerDaemon:
                 < USB_RESET_GIVE_UP_AFTER
             ):
                 await self._attempt_usbdevfs_reset(port)
+            elif (
+                self._reconnect_fail_streak >= USB_RESET_GIVE_UP_AFTER
+                and (self._reconnect_fail_streak - USB_RESET_GIVE_UP_AFTER)
+                % USB_POWER_CYCLE_EVERY == 0
+            ):
+                await self._attempt_usb_port_power_cycle(port)
 
             try:
                 await self._connect(port, baud)
@@ -666,6 +690,47 @@ class LoggerDaemon:
                     "recovery branch (State B in _watchdog_tick, #482)",
                     self._reconnect_fail_streak, exc,
                 )
+
+    def _usb_device_dir(self, port: str, quiet: bool = False) -> Optional[Path]:
+        """Return the sysfs directory of the USB device backing *port*,
+        or None when it cannot be found (not USB, or the tty is gone)."""
+        log = logger.debug if quiet else logger.warning
+        # A /dev/serial/by-id/ symlink must be resolved first: its own
+        # basename is not a name under /sys/class/tty.
+        tty_name = os.path.basename(os.path.realpath(port))
+        # /sys/class/tty/ttyUSB0 →
+        #   /sys/devices/.../usb1/1-5/1-5.3/1-5.3:1.0/ttyUSB0/tty/ttyUSB0
+        # Walk up to the first ancestor directory with busnum+devnum
+        # — that is the USB device node, which may be several levels
+        # above the tty depending on the hub topology.
+        sys_tty = Path("/sys/class/tty") / tty_name
+        try:
+            # ``Path.resolve()`` raises ``RuntimeError`` (not ``OSError``)
+            # on an infinite symlink loop on Python 3.10-3.12 — this
+            # was aligned to ``OSError`` only in 3.13.  Catch both so a
+            # broken sysfs tree returns soft, otherwise the raise
+            # escapes the whole ``_forced_reconnect`` and the watchdog
+            # loses its retry cadence (Codex PR 557 R1 blocker).
+            real = sys_tty.resolve()
+        except (OSError, RuntimeError) as exc:
+            log(
+                "USB recovery: cannot resolve %s under /sys/class/tty: %s",
+                port, exc,
+            )
+            return None
+
+        usb_dir: Optional[Path] = None
+        for ancestor in (real, *real.parents):
+            if (ancestor / "busnum").exists() and (ancestor / "devnum").exists():
+                usb_dir = ancestor
+                break
+        if usb_dir is None:
+            log(
+                "USB recovery: no USB device ancestor for %s (resolved to %s)",
+                port, real,
+            )
+            return None
+        return usb_dir
 
     async def _attempt_usbdevfs_reset(self, port: str) -> None:
         """Issue USBDEVFS_RESET on the USB device backing *port*.
@@ -688,40 +753,8 @@ class LoggerDaemon:
         """
         import fcntl
 
-        # A /dev/serial/by-id/ symlink must be resolved first: its own
-        # basename is not a name under /sys/class/tty.
-        tty_name = os.path.basename(os.path.realpath(port))
-        # /sys/class/tty/ttyUSB0 →
-        #   /sys/devices/.../usb1/1-5/1-5.3/1-5.3:1.0/ttyUSB0/tty/ttyUSB0
-        # Walk up to the first ancestor directory with busnum+devnum
-        # — that is the USB device node, which may be several levels
-        # above the tty depending on the hub topology.
-        sys_tty = Path("/sys/class/tty") / tty_name
-        try:
-            # ``Path.resolve()`` raises ``RuntimeError`` (not ``OSError``)
-            # on an infinite symlink loop on Python 3.10-3.12 — this
-            # was aligned to ``OSError`` only in 3.13.  Catch both so a
-            # broken sysfs tree returns soft, otherwise the raise
-            # escapes the whole ``_forced_reconnect`` and the watchdog
-            # loses its retry cadence (Codex PR 557 R1 blocker).
-            real = sys_tty.resolve()
-        except (OSError, RuntimeError) as exc:
-            logger.warning(
-                "USB reset: cannot resolve %s under /sys/class/tty: %s",
-                port, exc,
-            )
-            return
-
-        usb_dir: Optional[Path] = None
-        for ancestor in (real, *real.parents):
-            if (ancestor / "busnum").exists() and (ancestor / "devnum").exists():
-                usb_dir = ancestor
-                break
+        usb_dir = self._usb_device_dir(port)
         if usb_dir is None:
-            logger.warning(
-                "USB reset: no USB device ancestor for %s (resolved to %s)",
-                port, real,
-            )
             return
 
         try:
@@ -767,6 +800,60 @@ class LoggerDaemon:
             _USB_REENUMERATE_GRACE_SECONDS,
         )
         await asyncio.sleep(_USB_REENUMERATE_GRACE_SECONDS)
+
+    def _remember_usb_port(self, port: str) -> None:
+        usb_dir = self._usb_device_dir(port, quiet=True)
+        if usb_dir is None:
+            return
+        try:
+            self._usb_port_dir = (usb_dir / "port").resolve(strict=True)
+        except (OSError, RuntimeError):
+            pass
+
+    async def _attempt_usb_port_power_cycle(self, port: str) -> None:
+        """Switch the adapter's hub port off and back on.
+
+        Needs ``kanfei`` write access on the port's ``disable``
+        attribute, which the ``debian/kanfei.udev`` rule grants to
+        ``dialout``.  Like the reset, every failure logs and returns so
+        the watchdog keeps its retry cadence.
+        """
+        self._remember_usb_port(port)
+        port_dir = self._usb_port_dir
+        if port_dir is None:
+            logger.warning(
+                "USB power cycle: hub port for %s unknown (not seen "
+                "connected over USB in this process)", port,
+            )
+            return
+        disable = port_dir / "disable"
+
+        def _cycle() -> None:
+            disable.write_text("1")
+            try:
+                time.sleep(_USB_POWER_OFF_SECONDS)
+            finally:
+                disable.write_text("0")
+
+        try:
+            await asyncio.to_thread(_cycle)
+        except PermissionError:
+            logger.error(
+                "USB power cycle: EACCES on %s — kanfei udev rule not "
+                "installed, or kanfei not in dialout?", disable,
+            )
+            return
+        except OSError as exc:
+            logger.warning("USB power cycle on %s failed: %s", disable, exc)
+            return
+
+        self._usb_power_cycle_count += 1
+        logger.warning(
+            "USB port power-cycled via %s (count=%d) — waiting %.1fs for "
+            "re-enumeration before next reconnect",
+            disable, self._usb_power_cycle_count, _USB_POWER_ON_GRACE_SECONDS,
+        )
+        await asyncio.sleep(_USB_POWER_ON_GRACE_SECONDS)
 
     async def _teardown_driver(self) -> None:
         if self._midnight_task:
