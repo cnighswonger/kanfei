@@ -27,6 +27,15 @@ case "$1" in
         # Fix ownership
         chown -R kanfei:kanfei /opt/kanfei
 
+        # udev applies new rules only to devices added later, so an
+        # adapter already plugged in would keep root-only permissions
+        # and the logger's USB recovery tiers would get EACCES.
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload || true
+            udevadm trigger --action=change --subsystem-match=usb \
+                --attr-match=idVendor=10c4 || true
+        fi
+
         # Enable and start/restart services
         systemctl daemon-reload
         systemctl enable kanfei-logger.service kanfei-web.service
