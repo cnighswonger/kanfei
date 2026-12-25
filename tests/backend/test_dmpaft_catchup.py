@@ -14,6 +14,7 @@ Pins the reconnect-time console-archive backfill:
   reconnect path.
 """
 
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -23,9 +24,11 @@ from app.models.sensor_reading import SensorReadingModel
 from app.protocol.vantage.archive import VantageArchiveRecord
 from app.services.dmpaft_catchup import (
     FRESH_INSTALL_HORIZON,
+    GAP_LOOKBACK,
     MAX_BACKFILL_RECORDS,
     async_backfill_from_vantage,
     _floor_timestamp,
+    _to_local_naive,
     _to_utc_naive,
 )
 
@@ -95,12 +98,36 @@ class TestFreshInstall:
         n, _rows = await async_backfill_from_vantage(drv, STATION_TYPE_VUE)
         assert n == 1
         assert drv.asked_after is not None
-        expected_floor = datetime.now() - FRESH_INSTALL_HORIZON
-        # Some slack for the wall-clock delta between the two now()
-        # calls; the point is the horizon shape, not exact seconds.
-        assert abs(
-            (drv.asked_after - expected_floor).total_seconds(),
-        ) < 60
+        expected_floor = (datetime.now() - FRESH_INSTALL_HORIZON).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        assert drv.asked_after == expected_floor
+
+    async def test_horizon_floor_is_stable_between_calls(self):
+        """The daemon runs one catchup per distinct floor.  A floor
+        that moved on every call would let an interrupted catchup on
+        an empty DB repeat on every reconnect (#505)."""
+        assert _floor_timestamp() == _floor_timestamp()
+
+    async def test_daemon_retries_nothing_on_empty_db(self, monkeypatch):
+        """Real floor function, empty DB, a catchup that is
+        interrupted before inserting anything: the next reconnect's
+        catchup must be skipped."""
+        import logger_main
+        from unittest.mock import AsyncMock, MagicMock
+
+        d = logger_main.LoggerDaemon.__new__(logger_main.LoggerDaemon)
+        d.driver = MagicMock()
+        d.driver.async_dmpaft = AsyncMock()
+        d.relay_sender = MagicMock()
+        d._catchup_floor = None
+        backfill = AsyncMock(return_value=(0, []))
+        monkeypatch.setattr(logger_main, "async_backfill_from_vantage", backfill)
+
+        for _ in range(3):
+            await d._bg_dmpaft_catchup(STATION_TYPE_VUE)
+
+        assert backfill.await_count == 1
 
 
 class TestInsertion:
@@ -231,6 +258,84 @@ class TestIdempotence:
             datetime.now() - drv.asked_after
         ).total_seconds() < 3600  # < 1h
 
+
+
+def _seed_utc(*minutes_ago: float) -> list[datetime]:
+    """Insert live-style rows ``minutes_ago`` before now; return their
+    naive-UTC stamps."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    stamps = [now - timedelta(minutes=m) for m in minutes_ago]
+    db = SessionLocal()
+    try:
+        for ts in stamps:
+            db.add(SensorReadingModel(
+                timestamp=ts, station_type=STATION_TYPE_VUE, outside_temp=200,
+            ))
+        db.commit()
+    finally:
+        db.close()
+    return stamps
+
+
+def _local(utc_naive: datetime) -> datetime:
+    return (
+        utc_naive.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    )
+
+
+class TestGapFloor:
+    """The floor is the start of the most recent hole, so a catchup
+    that runs after live polling resumed still finds the outage."""
+
+    def test_finds_hole_after_polling_resumed(self):
+        """The 2026-12-25 vsits-02 shape: readings up to the outage,
+        none for hours, then live readings again."""
+        before = [480 - i * 0.2 for i in range(10)]
+        after = [20 - i * 0.2 for i in range(100)]
+        stamps = _seed_utc(*before, *after)
+        assert _floor_timestamp() == _local(stamps[len(before) - 1])
+
+    def test_trailing_hole_uses_newest_reading(self):
+        stamps = _seed_utc(30, 29.8, 29.6)
+        assert _floor_timestamp() == _local(stamps[-1])
+
+    def test_no_hole_uses_newest_reading(self):
+        stamps = _seed_utc(*[3 - i * 0.2 for i in range(15)])
+        assert _floor_timestamp() == _local(stamps[-1])
+
+    def test_ignores_hole_older_than_lookback(self):
+        """A hole older than the console ring can never be filled;
+        choosing it would re-request the whole ring every connect."""
+        old = GAP_LOOKBACK.total_seconds() / 60 + 60
+        recent = [GAP_LOOKBACK.total_seconds() / 60 - 1 - i * 0.2 for i in range(5)]
+        _seed_utc(old)
+        stamps = _seed_utc(*recent, *[3 - i * 0.2 for i in range(15)])
+        # recent[-1] to the next block is a hole inside the window.
+        assert _floor_timestamp() == _local(stamps[len(recent) - 1])
+
+
+class TestCoverage:
+    pytestmark = pytest.mark.asyncio
+
+    async def test_skips_records_in_live_covered_periods(self):
+        """Asking from an older hole's start returns the live-covered
+        stretch after it too; only the hole gets archive rows."""
+        _seed_utc(*[10 - i * 0.2 for i in range(50)])  # live from 10 min ago
+        drv = _FakeVantageDriver(records=[
+            _mk_record(m) for m in range(40, 0, -1)
+        ])
+        n, _rows = await async_backfill_from_vantage(drv, STATION_TYPE_VUE)
+        # Records at 40..11 min ago are in the hole (11 is at least a
+        # minute before the first live row); 10..1 sit among live rows.
+        assert n == 30
+
+    async def test_backfilled_neighbour_does_not_cover(self):
+        """Archive records sit exactly one interval apart, so a row
+        backfilled on an earlier run must not hide the next one."""
+        drv = _FakeVantageDriver(records=[_mk_record(30)])
+        assert (await async_backfill_from_vantage(drv, STATION_TYPE_VUE))[0] == 1
+        drv = _FakeVantageDriver(records=[_mk_record(30), _mk_record(29)])
+        assert (await async_backfill_from_vantage(drv, STATION_TYPE_VUE))[0] == 1
 
 class TestGuards:
     pytestmark = pytest.mark.asyncio
@@ -392,3 +497,32 @@ class TestCatchupToRelayHandoff:
         second_n, second_rows = await async_backfill_from_vantage(drv, STATION_TYPE_VUE)
         assert second_n == 0
         assert second_rows == []
+
+
+@pytest.fixture
+def new_york(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+class TestDstConversion:
+    """Conversions use the offset in force at the timestamp, not
+    today's.  A hole that began before a DST change would otherwise be
+    requested an hour off — in spring, an hour late, losing records."""
+
+    def test_summer_and_winter_floors_use_their_own_offsets(self, new_york):
+        assert _to_local_naive(datetime(2026, 7, 1, 12)) == datetime(2026, 7, 1, 8)
+        assert _to_local_naive(datetime(2026, 1, 15, 12)) == datetime(2026, 1, 15, 7)
+
+    def test_archive_stamps_use_their_own_offsets(self, new_york):
+        assert _to_utc_naive(datetime(2026, 7, 1, 8)) == datetime(2026, 7, 1, 12)
+        assert _to_utc_naive(datetime(2026, 1, 15, 7)) == datetime(2026, 1, 15, 12)
+
+    def test_either_side_of_fall_back(self, new_york):
+        """2026-11-01 06:00 UTC is 01:00 EST, after the change; one
+        day earlier the same UTC hour is 02:00 EDT."""
+        assert _to_local_naive(datetime(2026, 10, 31, 6)) == datetime(2026, 10, 31, 2)
+        assert _to_local_naive(datetime(2026, 11, 1, 12)) == datetime(2026, 11, 1, 7)
