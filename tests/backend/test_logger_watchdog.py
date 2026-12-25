@@ -107,6 +107,45 @@ class TestWatchdogTickStallDetector:
         daemon._forced_reconnect.assert_called_once()
 
 
+    async def test_tolerates_stall_while_catchup_runs(self, daemon):
+        """A DMPAFT catchup holds the serial lock, so the poller
+        stalls behind it.  Reconnecting would kill the catchup
+        mid-transfer, which is the #505 loop."""
+        daemon.driver = _FakeDriver(connected=True)
+        daemon.poller = _FakePoller(stall_seconds=90.0, poll_interval=10)
+        daemon._forced_reconnect = AsyncMock()
+        daemon._catchup_task = asyncio.create_task(asyncio.sleep(60))
+        try:
+            await daemon._watchdog_tick()
+        finally:
+            daemon._catchup_task.cancel()
+        daemon._forced_reconnect.assert_not_called()
+
+    async def test_catchup_allowance_is_bounded(self, daemon):
+        """A catchup that is itself wedged must not disable the
+        watchdog for good."""
+        daemon.driver = _FakeDriver(connected=True)
+        daemon.poller = _FakePoller(
+            stall_seconds=logger_main.CATCHUP_STALL_ALLOWANCE + 1,
+            poll_interval=10,
+        )
+        daemon._forced_reconnect = AsyncMock()
+        daemon._catchup_task = asyncio.create_task(asyncio.sleep(60))
+        try:
+            await daemon._watchdog_tick()
+        finally:
+            daemon._catchup_task.cancel()
+        daemon._forced_reconnect.assert_called_once()
+
+    async def test_finished_catchup_gives_no_allowance(self, daemon):
+        daemon.driver = _FakeDriver(connected=True)
+        daemon.poller = _FakePoller(stall_seconds=31.0, poll_interval=10)
+        daemon._forced_reconnect = AsyncMock()
+        daemon._catchup_task = asyncio.create_task(asyncio.sleep(0))
+        await daemon._catchup_task
+        await daemon._watchdog_tick()
+        daemon._forced_reconnect.assert_called_once()
+
 class TestWatchdogTickDriverlessRecovery:
     """State B: driver is None because a prior reconnect (initial or
     watchdog-forced) failed.  Uncovered by the 2026-08-23 vsits-02

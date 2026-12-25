@@ -45,7 +45,7 @@ from app.protocol.serial_port import list_serial_ports
 from app.protocol.constants import STATION_NAMES, DAVIS_LEGAL_ARCHIVE_PERIODS
 from app.services.poller import Poller
 from app.services.archive_sync import async_sync_archive
-from app.services.dmpaft_catchup import async_backfill_from_vantage
+from app.services.dmpaft_catchup import _floor_timestamp, async_backfill_from_vantage
 from app.ipc.server import IPCServer
 from app.ipc import protocol as ipc
 from app.services.wunderground import WundergroundUploader
@@ -214,6 +214,11 @@ WATCHDOG_TICK_SECONDS = 10
 # vantage driver does — see #476), we must not wait indefinitely.  A
 # timeout here is the trigger for the exit-for-systemd backstop.
 FORCED_DISCONNECT_TIMEOUT = 5.0
+# A DMPAFT catchup holds the serial lock, so the poller stalls behind it.
+# A full 513-page ring takes ~77 s at 19200 baud; tolerate the stall up
+# to this while the catchup is still running, instead of reconnecting
+# and killing it mid-transfer (#505).
+CATCHUP_STALL_ALLOWANCE = 180
 
 # CP210x wedge recovery (#501).  After N consecutive _forced_reconnect
 # failures assume the CP2102N inside the Vue console is in the AN571
@@ -279,15 +284,11 @@ class LoggerDaemon:
         # alongside WU/CWOP; self-gated inside ``maybe_upload`` on
         # driver type and config-enabled.
         self.relay_sender = PublicRelaySender()
-        # DMPAFT catchup runs at most once per process lifetime (#505).
-        # On a Vantage with a full 513-page archive the paged transfer
-        # takes ~77s over 19200 baud, longer than the 30s poll-stall
-        # threshold; every reconnect fires another catchup, holds the
-        # serial ``_io_lock``, gets its port closed by the watchdog
-        # reconnect mid-parse, and dies.  Gating on this flag stops
-        # the runaway loop after the first attempt — a successful
-        # catchup won't retry, a failed one won't either.
-        self._catchup_completed: bool = False
+        # DMPAFT catchup runs once per distinct floor (#505).  A reconnect
+        # loop where the poller never writes a row asks for the same
+        # floor again and is skipped; a new outage moves the floor.
+        self._catchup_floor: Optional[datetime] = None
+        self._catchup_task: Optional[asyncio.Task] = None
         # CP210x wedge recovery escalation state (#501).  Streak resets
         # on a successful _connect; the ioctl counter is cumulative
         # across the daemon's lifetime so /api/health can surface a
@@ -435,7 +436,7 @@ class LoggerDaemon:
             # for both the initial connect AND the watchdog-forced reconnect
             # from #475 — no separate wiring needed in ``_forced_reconnect``.
             if hasattr(self.driver, "async_dmpaft"):
-                asyncio.create_task(
+                self._catchup_task = asyncio.create_task(
                     self._bg_dmpaft_catchup(station_type_code),
                 )
 
@@ -565,6 +566,12 @@ class LoggerDaemon:
                 return  # brief window before poller.run() is scheduled
             threshold = POLL_STALL_MULTIPLIER * max(1, poller.poll_interval)
             if stall <= threshold:
+                return
+            if (
+                self._catchup_task is not None
+                and not self._catchup_task.done()
+                and stall <= CATCHUP_STALL_ALLOWANCE
+            ):
                 return
             logger.warning(
                 "Poll stall detected: %.0fs since last completion "
@@ -900,17 +907,17 @@ class LoggerDaemon:
         daemon's lifecycle file — same shape as ``_bg_archive_sync``
         above.
 
-        Runs **at most once per process lifetime** (#505).  On a
-        Vantage with a full 513-page archive the paged transfer takes
-        ~77s over 19200 baud, longer than the 30s poll-stall
-        threshold.  Before this gate, every watchdog-forced reconnect
-        fired another catchup, held the serial ``_io_lock``, got its
-        port closed by the next reconnect mid-parse, and died — an
-        infinite loop that never let the poller run.  Firing exactly
-        once (fail or succeed) breaks the loop; a station-side gap
-        larger than one process lifetime is handled by an operator
-        restart (or a separate patch that runs catchup in a way that
-        doesn't hold the lock past the poll-stall threshold).
+        Runs **once per distinct floor** (#505).  On a Vantage with a
+        full 513-page archive the paged transfer takes ~77s over 19200
+        baud, longer than the 30s poll-stall threshold.  Before the
+        gate, every watchdog-forced reconnect fired another catchup,
+        held the serial ``_io_lock``, got its port closed by the next
+        reconnect mid-parse, and died — an infinite loop that never
+        let the poller run.  In that loop no row is written, so the
+        floor never moves and the repeat is skipped; a later outage
+        moves the floor and gets its own catchup.  The watchdog also
+        tolerates the stall while this task runs
+        (``CATCHUP_STALL_ALLOWANCE``).
 
         Failure is logged and swallowed: a busted backfill must never
         take down a healthy connect or a watchdog-forced reconnect.
@@ -918,19 +925,20 @@ class LoggerDaemon:
         drv = self.driver
         if drv is None or not hasattr(drv, "async_dmpaft"):
             return
-        if self._catchup_completed:
+        floor = _floor_timestamp()
+        if floor == self._catchup_floor:
             logger.debug(
-                "DMPAFT catchup: skipping (already attempted this process)",
+                "DMPAFT catchup: skipping (already attempted after %s)",
+                floor.isoformat(),
             )
             return
-        # Mark BEFORE the await so an exception below doesn't reset it —
-        # one attempt per process, regardless of outcome.  The service
-        # function catches driver exceptions internally and returns
-        # ``(0, [])``, so the outer try/except only fires on wiring
-        # bugs (e.g. missing attribute); either way, we're done.
-        self._catchup_completed = True
+        # Record BEFORE the await so a failure below still counts as the
+        # attempt for this floor.
+        self._catchup_floor = floor
         try:
-            n, rows = await async_backfill_from_vantage(drv, station_type_code)
+            n, rows = await async_backfill_from_vantage(
+                drv, station_type_code, after_local=floor,
+            )
             if n:
                 logger.info("DMPAFT catchup: %d records inserted", n)
             # Fan the freshly-inserted rows out to the public-relay
