@@ -563,6 +563,10 @@ class TestCp210xUsbResetEscalation:
         reset_mock = AsyncMock()
         monkeypatch.setattr(daemon, "_attempt_usbdevfs_reset", reset_mock)
 
+        monkeypatch.setattr(
+            daemon, "_attempt_usb_port_power_cycle", AsyncMock(),
+        )
+
         # Simulate the daemon already past the give-up threshold.
         daemon._reconnect_fail_streak = logger_main.USB_RESET_GIVE_UP_AFTER
         await daemon._forced_reconnect()
@@ -618,8 +622,9 @@ class TestCp210xUsbResetEscalation:
         # did complete, not just skip past the counter line.
         assert daemon.poller is not None
 
+    @pytest.mark.parametrize("via_by_id", [False, True])
     async def test_usbdevfs_reset_resolves_sys_path_and_issues_ioctl(
-        self, daemon, monkeypatch, tmp_path,
+        self, daemon, monkeypatch, tmp_path, via_by_id,
     ):
         """``_attempt_usbdevfs_reset`` walks /sys/class/tty/<name>
         upward until it finds busnum+devnum, then opens
@@ -639,6 +644,16 @@ class TestCp210xUsbResetEscalation:
         class_tty = sys_root / "class" / "tty"
         class_tty.mkdir(parents=True)
         (class_tty / "ttyFAKE").symlink_to(tty_leaf)
+
+        port = "/dev/ttyFAKE"
+        if via_by_id:
+            dev_node = tmp_path / "dev" / "ttyFAKE"
+            dev_node.parent.mkdir()
+            dev_node.touch()
+            by_id = tmp_path / "by-id" / "usb-Silicon_Labs_CP2102-if00-port0"
+            by_id.parent.mkdir()
+            by_id.symlink_to(dev_node)
+            port = str(by_id)
 
         # Point the helper's resolver at the fake tree.  monkey-patch
         # the Path constructor only inside the helper by patching
@@ -674,7 +689,7 @@ class TestCp210xUsbResetEscalation:
         monkeypatch.setattr(logger_main.os, "close", _fake_close)
         monkeypatch.setattr(_fcntl, "ioctl", _fake_ioctl)
 
-        await daemon._attempt_usbdevfs_reset("/dev/ttyFAKE")
+        await daemon._attempt_usbdevfs_reset(port)
 
         assert opened_nodes == ["/dev/bus/usb/003/017"]
         assert ioctl_calls == [(999, logger_main._USBDEVFS_RESET)]
@@ -806,3 +821,138 @@ class TestCp210xUsbResetEscalation:
 
         assert ioctl_calls == []
         assert daemon._usb_reset_count == 0
+
+    async def test_power_cycle_fires_at_cap_then_every_interval(
+        self, daemon, monkeypatch,
+    ):
+        """Once the resets are exhausted the port power cycle takes
+        over: first on reaching the cap, then every
+        USB_POWER_CYCLE_EVERY further failures, never in between."""
+        self._wire_reconnect_env(daemon, monkeypatch)
+        reset_mock = AsyncMock()
+        cycle_mock = AsyncMock()
+        monkeypatch.setattr(daemon, "_attempt_usbdevfs_reset", reset_mock)
+        monkeypatch.setattr(daemon, "_attempt_usb_port_power_cycle", cycle_mock)
+        cap = logger_main.USB_RESET_GIVE_UP_AFTER
+        every = logger_main.USB_POWER_CYCLE_EVERY
+
+        daemon._reconnect_fail_streak = cap
+        await daemon._forced_reconnect()
+        assert cycle_mock.call_count == 1
+
+        for _ in range(every - 1):
+            await daemon._forced_reconnect()
+        assert cycle_mock.call_count == 1
+
+        await daemon._forced_reconnect()
+        assert cycle_mock.call_count == 2
+        assert daemon._reconnect_fail_streak == cap + every + 1
+        reset_mock.assert_not_called()
+
+    async def test_power_cycle_writes_disable_on_then_off(
+        self, daemon, monkeypatch, tmp_path,
+    ):
+        """The cycle writes 1 then 0 to the remembered hub port's
+        ``disable`` attribute, and does so even when the tty is gone
+        and the device can no longer be found from the port path."""
+        port_dir = tmp_path / "1-5:1.0" / "1-5-port3"
+        port_dir.mkdir(parents=True)
+        disable = port_dir / "disable"
+        disable.write_text("0")
+        daemon._usb_port_dir = port_dir
+
+        writes: list[str] = []
+        real_write_text = logger_main.Path.write_text
+
+        def _record(self, data, *args, **kwargs):
+            writes.append(data)
+            return real_write_text(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(logger_main.Path, "write_text", _record)
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: None)
+        monkeypatch.setattr(logger_main, "_USB_POWER_OFF_SECONDS", 0)
+        monkeypatch.setattr(logger_main, "_USB_POWER_ON_GRACE_SECONDS", 0)
+
+        await daemon._attempt_usb_port_power_cycle("/dev/serial/by-id/gone")
+
+        assert writes == ["1", "0"]
+        assert disable.read_text() == "0"
+        assert daemon._usb_power_cycle_count == 1
+
+    async def test_power_cycle_soft_returns_on_eacces(
+        self, daemon, monkeypatch, tmp_path,
+    ):
+        """Without the udev rule the write is refused; that must log
+        and return so the watchdog keeps retrying."""
+        port_dir = tmp_path / "1-5-port3"
+        port_dir.mkdir()
+        daemon._usb_port_dir = port_dir
+
+        def _refuse(self, data, *args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(logger_main.Path, "write_text", _refuse)
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: None)
+
+        await daemon._attempt_usb_port_power_cycle("/dev/ttyUSB0")
+
+        assert daemon._usb_power_cycle_count == 0
+
+    async def test_power_cycle_without_known_port_is_a_noop(
+        self, daemon, monkeypatch,
+    ):
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: None)
+
+        await daemon._attempt_usb_port_power_cycle("/dev/ttyUSB0")
+
+        assert daemon._usb_port_dir is None
+        assert daemon._usb_power_cycle_count == 0
+
+    async def test_remember_usb_port_resolves_hub_port_dir(
+        self, daemon, monkeypatch, tmp_path,
+    ):
+        """The device's ``port`` link is resolved to the hub's port
+        directory, which outlives the device when it drops off the
+        bus."""
+        hub_port = tmp_path / "1-5" / "1-5:1.0" / "1-5-port3"
+        hub_port.mkdir(parents=True)
+        usb_dev = tmp_path / "1-5" / "1-5.3"
+        usb_dev.mkdir()
+        (usb_dev / "port").symlink_to(hub_port)
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: usb_dev)
+
+        daemon._remember_usb_port("/dev/ttyUSB0")
+
+        assert daemon._usb_port_dir == hub_port.resolve()
+
+    async def test_shutdown_during_power_off_restores_the_port(
+        self, daemon, monkeypatch, tmp_path,
+    ):
+        """A service stop that lands inside the off interval must
+        switch the port back on before the process exits: a fresh
+        process has neither a tty nor a remembered port to recover
+        it from."""
+        port_dir = tmp_path / "1-5-port3"
+        port_dir.mkdir()
+        disable = port_dir / "disable"
+        disable.write_text("0")
+        daemon._usb_port_dir = port_dir
+        monkeypatch.setattr(daemon, "_usb_device_dir", lambda *a, **k: None)
+        monkeypatch.setattr(logger_main, "_USB_POWER_OFF_SECONDS", 60)
+        exits: list[int] = []
+        monkeypatch.setattr(logger_main.os, "_exit", exits.append)
+        monkeypatch.setattr(daemon.relay_sender, "close", AsyncMock())
+
+        daemon._watchdog_task = asyncio.create_task(
+            daemon._attempt_usb_port_power_cycle("/dev/ttyUSB0"),
+        )
+        for _ in range(100):
+            if disable.read_text() == "1":
+                break
+            await asyncio.sleep(0.01)
+        assert disable.read_text() == "1"
+
+        await daemon.shutdown()
+
+        assert disable.read_text() == "0"
+        assert exits == [0]
