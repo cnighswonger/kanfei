@@ -1,3 +1,12 @@
+kanfei (0.1.0~beta117) unstable; urgency=medium
+
+  * Packaging (#575): postinst reloads udev and re-applies the rules to
+    CP210x devices already plugged in, so the logger's USB reset and
+    hub-port power-cycle permissions take effect at install time
+    instead of after the adapter is replugged.
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Sat, 26 Dec 2026 18:26:38 +0000
+
 kanfei (0.1.0~beta116) unstable; urgency=medium
 
   * Weather Nerd (#578): on wide, short windows the wind-rose dial
