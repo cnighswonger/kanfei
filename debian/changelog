@@ -1,3 +1,11 @@
+kanfei (0.1.0~beta115) unstable; urgency=medium
+
+  * Agriculture (#577): on short windows the advisory row no longer
+    shrinks under its cards, so they stop overrunning the gap into the
+    row below (visible on Dark).
+
+ -- Kanfei Code Agent <dev@veritassuperaitsolutions.com>  Sat, 26 Dec 2026 16:05:22 +0000
+
 kanfei (0.1.0~beta114) unstable; urgency=medium
 
   * Agriculture (#576): the Drift risk wind-frequency histogram now fits
