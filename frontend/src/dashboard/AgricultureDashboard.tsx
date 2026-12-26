@@ -442,6 +442,9 @@ export const SprayWindowTile: React.FC<{ d: DashboardData }> = ({ d }) => {
 export const DriftRiskTile: React.FC<{ d: DashboardData; compact?: boolean }> = ({ d, compact }) => {
   const bins = d.spray?.gustBins ?? [];
   const max = Math.max(1, ...bins);
+  // The mock drew 9 bins at a 47-unit pitch; the bucketer emits 12, so
+  // a fixed pitch ran the last three past the viewBox and out of the tile.
+  const pitch = 425 / Math.max(1, bins.length);
 
   return (
     <Tile id="drift-risk" style={{ gap: s(8) }}>
@@ -510,11 +513,11 @@ export const DriftRiskTile: React.FC<{ d: DashboardData; compact?: boolean }> = 
       <svg viewBox="0 0 425 100" style={{ display: 'block', width: '100%', height: s(82), marginTop: 'auto' }}>
         {bins.map((n, i) => {
           const h = (n / max) * 74;
-          return <rect key={i} x={i * 47 + 4} y={80 - h} width={38} height={h} rx={1} fill={v.warning} opacity={0.75} />;
+          return <rect key={i} x={i * pitch + pitch * 0.085} y={80 - h} width={pitch * 0.83} height={h} rx={1} fill={v.warning} opacity={0.75} />;
         })}
         <line x1={0} y1={80} x2={425} y2={80} stroke={v.ruleHair} strokeWidth={1} />
         {bins.map((_, i) => (
-          <text key={`x${i}`} x={i * 47 + 23} y={94} textAnchor="middle" style={type('sectionLabel')} fill={v.chart.axis}>
+          <text key={`x${i}`} x={(i + 0.5) * pitch} y={94} textAnchor="middle" style={type('sectionLabel')} fill={v.chart.axis}>
             {i * 2 + 2}
           </text>
         ))}
