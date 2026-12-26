@@ -182,7 +182,7 @@ export const WeatherNerdDashboard: React.FC<{
           ...CONTENT_CAP,
         }}
       >
-        <WindRoseTile d={d} />
+        <WindRoseTile d={d} fit />
         <SolarEnergyTile d={d} />
         <ConsoleExtremesTile d={d} />
       </div>
@@ -784,7 +784,37 @@ const dominantSector = (weights: (number | null | undefined)[] | null | undefine
   return best > 0 && at >= 0 ? ROSE_DIRS[Math.round((at / weights.length) * 16) % 16] : null;
 };
 
-export const WindRoseTile: React.FC<{ d: DashboardData; compact?: boolean }> = ({ d, compact }) => {
+const ROSE_SIZE = 250;
+const ROSE_MIN = 160;
+
+export const WindRoseTile: React.FC<{ d: DashboardData; compact?: boolean; fit?: boolean }> = ({ d, compact, fit }) => {
+  // On wide, short windows the fixed-screen content region clips this
+  // bottom-row tile.  The dial is the only part that can give up
+  // height without losing legibility, so it shrinks by exactly the
+  // overrun; text keeps its size.
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [size, setSize] = React.useState(ROSE_SIZE);
+  React.useLayoutEffect(() => {
+    const tile = ref.current?.closest<HTMLElement>('[data-tile-id]');
+    if (!fit || !tile) return;
+    let clip: HTMLElement | null = tile.parentElement;
+    while (clip && getComputedStyle(clip).overflowY !== 'hidden') clip = clip.parentElement;
+    if (!clip) return;
+    const region = clip;
+    const measure = () =>
+      setSize((cur) => {
+        const over = tile.getBoundingClientRect().bottom - region.getBoundingClientRect().bottom;
+        return Math.round(Math.min(ROSE_SIZE, Math.max(ROSE_MIN, cur - over)));
+      });
+    measure();
+    // Rows above load data after mount and push this tile down without
+    // resizing the region, so watch them too.
+    const ro = new ResizeObserver(measure);
+    ro.observe(region);
+    for (const row of region.children) ro.observe(row);
+    return () => ro.disconnect();
+  }, [fit]);
+
   return (
     <Tile
       id="nerd-wind-rose"
@@ -801,12 +831,12 @@ export const WindRoseTile: React.FC<{ d: DashboardData; compact?: boolean }> = (
           the tile body so it doesn't read as an orphan below empty
           space. */}
       {!compact && (
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
+        <div ref={ref} style={{ display: 'flex', justifyContent: 'center' }}>
           <WindRoseDial
             roseWeights={d.wind.roseWeights}
             directionDeg={d.wind.directionDeg}
             speedMph={d.wind.speedMph}
-            size={250}
+            size={size}
           />
         </div>
       )}
