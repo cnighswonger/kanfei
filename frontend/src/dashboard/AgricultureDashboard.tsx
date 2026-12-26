@@ -148,8 +148,11 @@ export const AgricultureDashboard: React.FC<{ d: DashboardData; themeLabel: stri
       {/* ── band A, 287 ───────────────────────────────────────────────────── */}
       {/* stretch, not start: band A tiles are BORDERED, and a row of boxes at
           unequal heights reads as sloppy — sharing a height lets the tallest
-          content set it. Band B below is borderless and uses 'start'. */}
-      <div style={{ display: 'grid', gridTemplateColumns: '694fr 604fr', gap: s(24), minHeight: s(287), alignItems: 'stretch', ...CONTENT_CAP }}>
+          content set it. Band B below is borderless and uses 'start'.
+          flexShrink 0: the explicit minHeight replaces flex's content-size
+          floor, so on a short viewport the row shrank under its tiles and
+          they overran the band gap into band B. */}
+      <div style={{ display: 'grid', gridTemplateColumns: '694fr 604fr', gap: s(24), minHeight: s(287), flexShrink: 0, alignItems: 'stretch', ...CONTENT_CAP }}>
         <SprayVerdictTile d={d} />
         <SprayWindowTile d={d} />
       </div>
